@@ -82,12 +82,14 @@ namespace OutlookPush.Outlook
         }
 
         // Called from the same WinForms STA thread as the existing COM monitor.
+        private readonly MailApi.OutlookMailLearning _learningRead=new MailApi.OutlookMailLearning();
         internal MailApi.MailQueryResult QueryReadOnly(MailApi.MailRequest request)
         {
             if (request.IsHealth)
-                return new MailApi.MailQueryResult { Ok = true, Connected = !_disposed && _state == MonitorState.Connected && _session != null };
+                return new MailApi.MailQueryResult { Ok = true, Connected = !_disposed && _state == MonitorState.Connected && _session != null, LearningRead=new[]{"stats","index_snapshot","body_chunks"} };
             if (_disposed || _state != MonitorState.Connected)
                 return MailApi.MailQueryResult.Fail("outlook_not_connected");
+            if(request.Kind!=null)return _learningRead.Run(_session,request);
             return MailApi.OutlookMailQuery.Run(_session, request);
         }
 
@@ -277,6 +279,7 @@ namespace OutlookPush.Outlook
         /// <summary>主动断开（Outlook 退出或发现 COM 失效时调用）。</summary>
         private void DisconnectInternal()
         {
+            _learningRead.Clear();
             ReleaseOutlookObjects();
             SetState(MonitorState.Disconnected);
         }
@@ -694,6 +697,7 @@ namespace OutlookPush.Outlook
         {
             if (_disposed) return;
             _disposed = true;
+            _learningRead.Clear();
 
             try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
 

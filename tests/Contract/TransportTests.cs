@@ -109,7 +109,7 @@ class TransportTests
    var serverCert=Cert("server",false);
    int reads=0;bool pushOn=false;int writes=0;
    using(var server=new MailApiServer(IPAddress.Loopback,0,IPAddress.Loopback,MailApiServer.Fingerprint(client),serverCert,null,
-     req=>{Interlocked.Increment(ref reads);return new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder};},push: desired=>{if(desired.HasValue){if(desired.Value!=pushOn){writes++;pushOn=desired.Value;}}return new MailQueryResult{Ok=true,PushEnabled=pushOn,PushConfigured=true};}))
+     req=>{Interlocked.Increment(ref reads);return new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder,Scope=req.Kind};},push: desired=>{if(desired.HasValue){if(desired.Value!=pushOn){writes++;pushOn=desired.Value;}}return new MailQueryResult{Ok=true,PushEnabled=pushOn,PushConfigured=true};}))
    {
     server.Start();int port=server.Port;string pin=server.ServerPin;
     Assert(Request(port,pin,client,"GET /v1/push HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("\"pushEnabled\":false"),"paired push status");
@@ -132,6 +132,12 @@ class TransportTests
     Assert(reads==1,"read count");
     Assert(Request(port,pin,client,"GET /v1/mail?folder=inbox HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK"),"inbox read");
     Assert(reads==2,"read count");
+    Assert(Request(port,pin,client,"GET /v1/mail-stats?folder=inbox HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("\"scope\":\"stats\""),"paired stats");
+    Assert(Request(port,pin,client,"GET /v1/mail-index?folder=sent HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("\"scope\":\"index\""),"paired index");
+    Assert(Request(port,pin,client,"GET /v1/mail-body?folder=sent&entryId=ABC HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("\"scope\":\"entry\""),"paired body");
+    Assert(!server.ReplyEnabled&&reads==5,"learning routes read-only");
+    Assert(Request(port,pin,client,"POST /v1/mail-body?folder=sent&entryId=ABC HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("400 Error")&&reads==5,"reject unauthorized body write");
+
    }
   }
   string ledger=Path.Combine(Path.GetTempPath(),"reply-tls-test-"+Guid.NewGuid().ToString("N"));

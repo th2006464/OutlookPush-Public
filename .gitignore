@@ -64,3 +64,6 @@ __pycache__/
 *.crt
 *.cer
 .env*
+
+# Private AI-only review ledger
+**/learning-index.json

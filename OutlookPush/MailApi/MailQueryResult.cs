@@ -42,8 +42,31 @@ namespace OutlookPush.MailApi
         [DataMember(Name="pushEnabled",EmitDefaultValue=false)] public bool? PushEnabled {get;set;}
         [DataMember(Name="pushConfigured",EmitDefaultValue=false)] public bool? PushConfigured {get;set;}
         [DataMember(Name="pushManagementEnabled",EmitDefaultValue=false)] public bool? PushManagementEnabled {get;set;}
+        [DataMember(Name="learningRead",EmitDefaultValue=false)] public string[] LearningRead {get;set;}
+        [DataMember(Name="indexItems",EmitDefaultValue=false)] public List<MailIndexItem> IndexItems {get;set;}
+        [DataMember(Name="snapshotId",EmitDefaultValue=false)] public string SnapshotId {get;set;}
+        [DataMember(Name="scope",EmitDefaultValue=false)] public string Scope {get;set;}
+        [DataMember(Name="total",EmitDefaultValue=false)] public int? Total {get;set;}
+        [DataMember(Name="oldest",EmitDefaultValue=false)] public string Oldest {get;set;}
+        [DataMember(Name="newest",EmitDefaultValue=false)] public string Newest {get;set;}
+        [DataMember(Name="nonMail",EmitDefaultValue=false)] public int? NonMail {get;set;}
+        [DataMember(Name="duplicates",EmitDefaultValue=false)] public int? Duplicates {get;set;}
+        [DataMember(Name="bodyChunk",EmitDefaultValue=false)] public string BodyChunk {get;set;}
+        [DataMember(Name="bodyLength",EmitDefaultValue=false)] public int? BodyLength {get;set;}
+        [DataMember(Name="bodyOffset",EmitDefaultValue=false)] public int? BodyOffset {get;set;}
+        [DataMember(Name="nextBodyOffset",EmitDefaultValue=false)] public int? NextBodyOffset {get;set;}
+        [DataMember(Name="bodySha256",EmitDefaultValue=false)] public string BodyHash {get;set;}
+        [DataMember(Name="quoteStart",EmitDefaultValue=false)] public int? QuoteStart {get;set;}
         public static MailQueryResult Fail(string error)
         { return new MailQueryResult { Ok=false,Error=error }; }
+    }
+    [DataContract]
+    public sealed class MailIndexItem
+    {
+        [DataMember(Name="entryId")] public string EntryId {get;set;}
+        [DataMember(Name="subject")] public string Subject {get;set;}
+        [DataMember(Name="time")] public string Time {get;set;}
+        [DataMember(Name="modifiedAt",EmitDefaultValue=false)] public string ModifiedAt {get;set;}
     }
     [DataContract]
     public sealed class MailQueryItem

@@ -25,6 +25,14 @@ class Program
   Reject("GET","/v1/mail?folder=inbox&days=0");Reject("GET","/v1/mail?folder=inbox&save=1");
   Reject("GET","/v1/mail?folder=inbox&q=%ZZ");Reject("GET","/v1/mail?folder=inbox&q=%0aX");
   Reject("GET","//evil.test/v1/mail");Reject("GET","/health?x=y");Reject("GET","/v1/mail?folder=sent&body=yes");
+  Assert(MailApiContract.TryParse("GET","/v1/mail-stats?folder=inbox&days=3650",out req)&&req.Kind=="stats","fast stats");
+  Assert(MailApiContract.TryParse("GET","/v1/mail-index?folder=sent&days=3650&limit=250",out req)&&req.Kind=="index"&&req.Limit==250,"bulk index");
+  Reject("GET","/v1/mail-index?folder=inbox&limit=251");Reject("GET","/v1/mail-stats?folder=inbox&body=1");
+  Reject("GET","/v1/mail-index?folder=sent&offset=250");Reject("POST","/v1/mail-index?folder=inbox");
+  Assert(MailApiContract.TryParse("GET","/v1/mail-body?folder=sent&entryId=ABC123&limit=12000",out req)&&req.Kind=="entry"&&req.EntryId=="ABC123","targeted body");
+  Reject("GET","/v1/mail-body?folder=deleted&entryId=ABC123");Reject("GET","/v1/mail-body?folder=inbox&entryId=ABC123&offset=5");
+  Reject("GET","/v1/mail-body?folder=inbox&entryId=ABC123&limit=12001");
+  LearningReadTests.Run();
   Assert(MailApiContract.Clip("abcdef",3)=="abc","clip");
   Assert(MailApiContract.Match("OA Request","oa"),"search case-insensitive");
   Console.WriteLine("Mail API contract checks passed"); PairingTests.Run(); TransportTests.Run(); ReplyTests.Run(); ComposeTests.Run(); UpdateTests.Run(); ReplyFormattingTests.Run(); RecipientTests.Run(); AttachmentPolicyTests.Run(); SignedUpdateTests.Run(); MissingImageTests.Run(); PushSettingsTests.Run(); ServerCertificateTests.Run();
