@@ -4,6 +4,10 @@ using System.Drawing;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Windows.Forms;
 using OutlookPush.Configuration;
 using OutlookPush.Outlook;
@@ -128,6 +132,7 @@ namespace OutlookPush
             _mRemotePush.CheckOnClick=false;
             _menu.Items.Add(_mRemotePush);
             _menu.Items.Add(MenuItem("查看邮件接口连接信息", (s,e) => ShowMailApiInfo()));
+            _menu.Items.Add(MenuItem("重新配对读取设备", (s,e) => RePairMailApi()));
             _mCheckUpdates = MenuItem("检查更新", async (s,e)=> await CheckUpdatesAsync());
             _menu.Items.Add(_mCheckUpdates);
 
@@ -523,7 +528,11 @@ namespace OutlookPush
         {
             // A check mark represents the actual state, not the last click.
             // A canceled authorization or failed listener must never be checked.
-            if (_mMailApi != null) _mMailApi.Checked = _mailApi != null;
+            if (_mMailApi != null)
+            {
+                _mMailApi.Checked = _mailApi != null && _mailApi.IsPaired;
+                _mMailApi.Text = _mailApi!=null&&!_mailApi.IsPaired?"邮件只读接口（待配对）":"邮件只读接口";
+            }
             if (_mMailReply != null) _mMailReply.Checked = _mailApi != null && _mailApi.ReplyEnabled;
             if (_mRemotePush != null) _mRemotePush.Checked = _mailApi != null && _mailApi.PushManagementEnabled;
         }
@@ -618,6 +627,9 @@ namespace OutlookPush
                 return;
             }
 
+            string pairingPath=Path.Combine(ConfigManager.AppDataDir,"mail-api-pairing.json");
+            if(!File.Exists(pairingPath)){StartMailPairing();return;}
+
             // The deliberate tray click is the authorization for this read-only
             // session. Reply still requires its own independent authorization.
             MailApi.MailApiServer server = null;
@@ -646,16 +658,74 @@ namespace OutlookPush
                 if(cert!=null)cert.Dispose();
                 if(ReferenceEquals(_mailApi,server)){_mailApi=null;_activePairing=null;}
                 RefreshMailMenu();
-                MessageBox.Show("无法启动邮件接口。请按 AI 接入文档配置本地 mail-api-pairing.json，确认本机 IPv4、读取设备地址、证书指纹与端口有效。",
+                MessageBox.Show("无法启动邮件接口。请确认配对 IP、证书、端口及防火墙。如果读取设备或网络发生变化，可使用托盘的‘重新配对读取设备’。",
                     "邮件接口",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
+        }
+
+        private void RePairMailApi()
+        {
+            if(MessageBox.Show("重新配对将关闭当前接口；仅当你确认新设备时才替换已保存的配对。是否继续？","重新配对读取设备",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(_mailApi!=null){_mailApi.Dispose();_mailApi=null;_activePairing=null;}
+            RefreshMailMenu();StartMailPairing();
+        }
+
+        private static string SelectPairingAddress()
+        {
+            var addresses=NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)
+                .SelectMany(n=>n.GetIPProperties().UnicastAddresses)
+                .Where(a=>a.Address.AddressFamily==AddressFamily.InterNetwork&&MailApi.MailApiPairing.IsLocalIPv4(a.Address.ToString())&&!IPAddress.IsLoopback(a.Address))
+                .Select(a=>a.Address.ToString()).Distinct().ToArray();
+            if(addresses.Length==1)return addresses[0];
+            if(addresses.Length==0)addresses=new[]{"127.0.0.1"};
+            using(var form=new Form{Text="选择邮件接口本机地址",ClientSize=new Size(440,144),StartPosition=FormStartPosition.CenterScreen,ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false})
+            {
+                var label=new Label{Text="请选择 AI 设备可直接访问的本机私有 IPv4。",AutoSize=false,Left=12,Top=12,Width=416,Height=40};
+                var box=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Left=12,Top=56,Width=416};box.Items.AddRange(addresses);box.SelectedIndex=0;
+                var ok=new Button{Text="生成配对信息",DialogResult=DialogResult.OK,Left=210,Top=99,Width=136,Height=32};
+                var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,Left=354,Top=99,Width=74,Height=32};
+                form.Controls.AddRange(new Control[]{label,box,ok,cancel});form.AcceptButton=ok;form.CancelButton=cancel;
+                return form.ShowDialog()==DialogResult.OK?(string)box.SelectedItem:null;
+            }
+        }
+
+        private void StartMailPairing()
+        {
+            MailApi.MailApiServer server=null;
+            System.Security.Cryptography.X509Certificates.X509Certificate2 certificate=null;
+            try
+            {
+                string address=SelectPairingAddress();if(address==null)return;
+                var sta=SynchronizationContext.Current;
+                if(sta==null)throw new InvalidOperationException("Outlook UI context unavailable.");
+                var offer=new MailApi.MailPairingOffer();
+                certificate=MailApi.MailApiServer.CreateServerCertificate();
+                server=new MailApi.MailApiServer(IPAddress.Parse(address),18765,certificate,sta,_monitor.QueryReadOnly,offer,proposal=>{
+                    if(!ReferenceEquals(_mailApi,server)||offer.Expired)return false;
+                    if(MessageBox.Show("是否允许此设备读取 Outlook 邮件？\r\n\r\n读取设备："+proposal.ReaderAddress+
+                        "\r\n客户端证书 SHA256："+proposal.ReaderCertificateSha256+
+                        "\r\n\r\n请仅确认你刚刚发送配对信息的 AI 设备。此操作不会授权远程发信或其他写入权限。",
+                        "确认首次设备配对",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return false;
+                    return ReferenceEquals(_mailApi,server)&&!offer.Expired;
+                },proposal=>proposal.Save(Path.Combine(ConfigManager.AppDataDir,"mail-api-pairing.json")),new MailApi.MailReplyService(Path.Combine(ConfigManager.AppDataDir,"reply-attempts"),_monitor.InspectReply,_monitor.SubmitReply,_monitor.InspectCompose,_monitor.SubmitCompose),RemotePushState);
+                certificate=null;
+                server.Start();_mailApi=server;_activePairing=null;RefreshMailMenu();ShowMailApiInfo();
+            }
+            catch
+            {
+                if(server!=null)server.Dispose();if(certificate!=null)certificate.Dispose();
+                if(ReferenceEquals(_mailApi,server)){_mailApi=null;_activePairing=null;}
+                RefreshMailMenu();
+                MessageBox.Show("无法生成配对信息。请确认私有 IPv4 可用，端口 18765 未被占用，且组织允许该访问。","邮件接口",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             }
         }
 
         private void ToggleMailReply()
         {
-            if(_mailApi==null)
+            if(_mailApi==null||!_mailApi.IsPaired)
             {
-                MessageBox.Show("请先开启邮件只读接口。","远程邮件发送 / 回复");
+                MessageBox.Show("请先完成配对并开启邮件只读接口。","远程邮件发送 / 回复");
                 return;
             }
             if(_mailApi.ReplyEnabled)
@@ -672,7 +742,7 @@ namespace OutlookPush
 
         private void ToggleRemotePush()
         {
-            if(_mailApi==null){MessageBox.Show("请先开启邮件只读接口。","远程消息推送管理");return;}
+            if(_mailApi==null||!_mailApi.IsPaired){MessageBox.Show("请先完成配对并开启邮件只读接口。","远程消息推送管理");return;}
             if(_mailApi.PushManagementEnabled){_mailApi.SetPushManagementEnabled(false);RefreshMailMenu();return;}
             if(MessageBox.Show("允许已配对设备查询并开启或关闭 PushPlus 邮件推送？不允许更改推送令牌、收件人、邮件读写权限或其他配置。此授权在关闭接口或退出程序时失效。","远程消息推送管理授权",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
             _mailApi.SetPushManagementEnabled(true);RefreshMailMenu();
@@ -700,11 +770,44 @@ namespace OutlookPush
 
         private void ShowMailApiInfo()
         {
-            if (_mailApi == null || _activePairing == null) {
+            if (_mailApi == null) {
                 MessageBox.Show("请先在托盘开启邮件只读接口。","邮件接口");
                 return;
             }
-            var pairing = _activePairing;
+            var pairing = _mailApi.ActivePairing;
+            if(pairing==null)
+            {
+                var offer=_mailApi.Offer;
+                if(offer==null||!offer.CanAttempt){MessageBox.Show("配对信息已提交或失效。如未完成，请关闭接口后重新开启。","邮件接口");return;}
+                string data="{\"version\":1,\"host\":\""+_mailApi.BindAddress+"\",\"port\":"+_mailApi.Port+
+                    ",\"serverPin\":\""+_mailApi.ServerPin+"\",\"code\":\""+offer.Code+"\",\"expiresUtc\":\""+offer.ExpiresUtc.ToString("o")+"\"}";
+                string instructions="首次设备配对（5 分钟内有效）\r\n"
+                    +"复制下方完整信息给自己的 AI。让 AI 读取 GitHub 的 docs/AI-INTEGRATION.md 并运行 tools/pair_reader.py。"
+                    +"AI 发起请求后，请在本机确认指定设备。不要发给其他人。\r\n\r\n"+data+
+                    "\r\n\r\n接入文档：https://github.com/th2006464/OutlookPush-Public/blob/main/docs/AI-INTEGRATION.md";
+                using(var form=new Form{Text="首次设备配对",Width=630,Height=300,StartPosition=FormStartPosition.CenterScreen,ShowInTaskbar=false})
+                {
+                    var textbox=new TextBox{Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,Text=instructions,ScrollBars=ScrollBars.Vertical};
+                    var copy=new Button{Text="复制配对信息",Dock=DockStyle.Bottom,Height=36};
+                    copy.Click+=(s,e)=>{if(!offer.CanAttempt){copy.Text="已失效";return;}try{Clipboard.SetText(instructions);copy.Text="已复制";}catch{}};
+                    var cancel=new Button{Text="取消配对",Dock=DockStyle.Bottom,Height=34};
+                    var pairingServer=_mailApi;
+                    cancel.Click+=(s,e)=>{if(ReferenceEquals(_mailApi,pairingServer)&&!pairingServer.IsPaired){pairingServer.Dispose();_mailApi=null;_activePairing=null;RefreshMailMenu();}form.Close();};
+                    form.Controls.Add(textbox);form.Controls.Add(copy);form.Controls.Add(cancel);
+                    using(var watcher=new WinTimer{Interval=300})
+                    {
+                        watcher.Tick+=(s,e)=>{
+                            if(!ReferenceEquals(_mailApi,pairingServer)||offer.Expired&&!pairingServer.IsPaired)
+                            {textbox.Text="配对已过期或取消。关闭窗口后重新开启邮件只读接口。";copy.Enabled=false;cancel.Text="关闭";watcher.Stop();}
+                            else if(pairingServer.IsPaired)
+                            {textbox.Text="配对成功！仅已确认的读取设备可以访问邮件。\r\n读取设备："+pairingServer.ActivePairing.ReaderAddress+
+                                "\r\n远程邮件发送 / 回复：关闭\r\n远程消息推送管理：关闭";copy.Enabled=false;cancel.Text="关闭";RefreshMailMenu();watcher.Stop();}
+                        };
+                        watcher.Start();form.ShowDialog();watcher.Stop();
+                    }
+                }
+                return;
+            }
             string text = "地址: https://" + pairing.BindAddress + ":" + pairing.Port +
                 "\r\n读取设备: " + pairing.ReaderAddress + "\r\n服务器证书 SHA256 指纹: " + _mailApi.ServerPin +
                 "\r\n远程发送 / 回复: " + (_mailApi.ReplyEnabled ? "已开启" : "关闭")+ "\r\n远程消息推送管理: "+(_mailApi.PushManagementEnabled?"已开启":"关闭");
@@ -721,6 +824,10 @@ namespace OutlookPush
 
         private void OnHousekeeping(object sender, EventArgs e)
         {
+            if(_mailApi!=null&&_mailApi.PairingExpired){_mailApi.Dispose();_mailApi=null;_activePairing=null;}
+            if(_mailApi!=null&&_mailApi.IsPaired&&_activePairing==null)
+            {_activePairing=_mailApi.ActivePairing;_tray.ShowBalloonTip(3000,"邮件接口","设备配对成功。",ToolTipIcon.Info);}
+            RefreshMailMenu();
             try { _dedupe.TickFlush(); }
             catch (Exception ex) { LogService.Error("维护任务异常。", ex); }
         }

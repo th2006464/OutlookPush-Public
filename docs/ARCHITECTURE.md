@@ -22,3 +22,7 @@
 - OutlookPush/UI：托盘、WinForms 设置。
 - tools/dot_reader.py：通用 Python HTTPS 客户端；tools/sign_update.py：本地发布签名。
 - tests/Contract：协议和行为合约测试。
+
+## 首次配对（v1.0.20）
+
+首次启用时临时监听选定的私有 IPv4。未配对连接通过双向 TLS 证明客户端证书私钥持有，且只能提交严格的 POST /v1/pair；一次性随机码限时、限次且成功申请后消费。本机 STA 窗口显示真实连接来源 IP 及证书指纹，由操作人确定授权，服务器在授权返回且未超时后原子保存配置，保存成功才允许邮箱路由。无状态写入权限或远程推送管理不会自动开启。

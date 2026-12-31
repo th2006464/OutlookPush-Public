@@ -17,18 +17,26 @@ namespace OutlookPush.MailApi
 {
     internal sealed class MailApiServer : IDisposable
     {
-        private readonly IPAddress _allowed;
-        private readonly string _clientPin;
+        private volatile MailApiPairing _paired;
+        private readonly IPAddress _bind;
+        private readonly MailPairingOffer _offer;
+        private readonly Func<MailApiPairing,bool> _approve;
+        private readonly Action<MailApiPairing> _persist;
+        public bool IsPaired {get{return _paired!=null;}}
+        public MailApiPairing ActivePairing {get{return _paired;}}
+        public MailPairingOffer Offer {get{return _offer;}}
+        public bool PairingExpired {get{return !IsPaired&&_offer!=null&&_offer.Expired;}}
+        public string BindAddress {get{return _bind.ToString();}}
         private readonly X509Certificate2 _certificate;
         private readonly Func<MailRequest,MailQueryResult> _read;
         private readonly SynchronizationContext _sta;
         private readonly MailReplyService _reply;
         private readonly Func<bool?,MailQueryResult> _push;
         private volatile bool _pushManagementEnabled;
-        public bool PushManagementEnabled { get { return _push!=null&&_pushManagementEnabled; } }
-        public void SetPushManagementEnabled(bool enabled){_pushManagementEnabled=enabled;}
-        public bool ReplyEnabled {get{return _reply!=null&&_reply.Enabled;}}
-        public void SetReplyEnabled(bool enabled){if(_reply!=null)_reply.SetEnabled(enabled);}
+        public bool PushManagementEnabled { get { return IsPaired&&_push!=null&&_pushManagementEnabled; } }
+        public void SetPushManagementEnabled(bool enabled){_pushManagementEnabled=IsPaired&&enabled;}
+        public bool ReplyEnabled {get{return IsPaired&&_reply!=null&&_reply.Enabled;}}
+        public void SetReplyEnabled(bool enabled){if(_reply!=null)_reply.SetEnabled(IsPaired&&enabled);}
         private readonly TcpListener _listener;
         private readonly object _gate = new object();
         private TcpClient _active;
@@ -45,9 +53,18 @@ namespace OutlookPush.MailApi
                 throw new ArgumentException("An exact IPv4 address is required.");
             if(string.IsNullOrEmpty(clientPin)||clientPin.Length!=64||certificate==null||!certificate.HasPrivateKey)
                 throw new ArgumentException("A paired certificate is required.");
-            _allowed=allowed;_clientPin=clientPin.ToLowerInvariant();_certificate=certificate;
+            _bind=bind;_paired=new MailApiPairing{BindAddress=bind.ToString(),ReaderAddress=allowed.ToString(),ReaderCertificateSha256=clientPin.ToLowerInvariant(),Port=port};_certificate=certificate;
             _sta=sta;_read=read??throw new ArgumentNullException("read");_reply=reply;_push=push;
             _listener=new TcpListener(bind,port);
+        }
+        public MailApiServer(IPAddress bind,int port,X509Certificate2 certificate,SynchronizationContext sta,
+            Func<MailRequest,MailQueryResult> read,MailPairingOffer offer,Func<MailApiPairing,bool> approve,Action<MailApiPairing> persist,
+            MailReplyService reply=null,Func<bool?,MailQueryResult> push=null)
+        {
+            if(bind==null||!MailApiPairing.IsLocalIPv4(bind.ToString())||certificate==null||!certificate.HasPrivateKey||offer==null||approve==null||persist==null)
+                throw new ArgumentException("Exact private IPv4 and locally confirmed pairing required.");
+            _bind=bind;_certificate=certificate;_sta=sta;_read=read??throw new ArgumentNullException("read");
+            _offer=offer;_approve=approve;_persist=persist;_reply=reply;_push=push;_listener=new TcpListener(bind,port);
         }
         public static X509Certificate2 CreateServerCertificate()
         {
@@ -89,16 +106,22 @@ namespace OutlookPush.MailApi
                     {
                         c=_listener.AcceptTcpClient();
                         if(_stopped)break;
-                        if(!((IPEndPoint)c.Client.RemoteEndPoint).Address.Equals(_allowed))continue;
+                        var remote=((IPEndPoint)c.Client.RemoteEndPoint).Address;
+                        var paired=_paired;
+                        if(paired!=null ? remote.ToString()!=paired.ReaderAddress :
+                            (_offer==null||!_offer.CanAttempt||!MailApiPairing.IsLocalIPv4(remote.ToString())))continue;
                         lock(_gate){if(_stopped)break;_active=c;}
                         c.ReceiveTimeout=8000;c.SendTimeout=8000;
                         using(var ssl=new SslStream(c.GetStream(),false,
-                            (obj,certificate,chain,errors)=>certificate!=null&&Fingerprint(certificate)==_clientPin))
+                            (obj,certificate,chain,errors)=>certificate!=null&&
+                            (paired!=null?Fingerprint(certificate)==paired.ReaderCertificateSha256:
+                            _offer!=null&&_offer.CanAttempt&&ValidPairingCertificate(certificate))))
                         {
                             ssl.ReadTimeout=8000;ssl.WriteTimeout=8000;
                             ssl.AuthenticateAsServer(_certificate,true,SslProtocols.Tls12,false);
                             if(!ssl.IsAuthenticated||!ssl.IsEncrypted||!ssl.IsMutuallyAuthenticated)continue;
-                            Serve(ssl);
+                            if(paired==null)ServePairing(ssl,remote,Fingerprint(ssl.RemoteCertificate));
+                            else Serve(ssl);
                         }
                     }
                     catch(Exception){if(_stopped)break;/* Never log requests, identities or mailbox details. */}
@@ -106,6 +129,66 @@ namespace OutlookPush.MailApi
                 }
             }
             finally{_certificate.Dispose();}
+        }
+        private static bool ValidPairingCertificate(X509Certificate certificate)
+        {
+            using(var cert=new X509Certificate2(certificate))
+            {
+                var now=DateTime.UtcNow;
+                return cert.NotBefore.ToUniversalTime()<=now&&cert.NotAfter.ToUniversalTime()>=now;
+            }
+        }
+        private void ServePairing(Stream ssl,IPAddress remote,string clientPin)
+        {
+            var first=Line(ssl,1024).Split(' ');
+            if(first.Length!=3||first[0]!="POST"||first[1]!="/v1/pair"||(first[2]!="HTTP/1.1"&&first[2]!="HTTP/1.0"))
+            {Reply(ssl,403,MailQueryResult.Fail("pairing_required"));return;}
+            var headers=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            int total=0;
+            while(true)
+            {
+                string header=Line(ssl,1024);total+=header.Length;
+                if(total>4096||headers.Count>=20)return;
+                if(header=="")break;
+                int at=header.IndexOf(':');if(at<1)return;
+                string name=header.Substring(0,at),value=header.Substring(at+1).Trim();
+                if(headers.ContainsKey(name))return;headers[name]=value;
+            }
+            string length,type;
+            if(headers.ContainsKey("Transfer-Encoding")||!headers.TryGetValue("Content-Type",out type)||type!="application/x-www-form-urlencoded"||
+               !headers.TryGetValue("Content-Length",out length)||length!="37")
+            {Reply(ssl,403,MailQueryResult.Fail("pairing_invalid"));return;}
+            byte[] bytes=new byte[37];int read=0;
+            while(read<bytes.Length){int n=ssl.Read(bytes,read,bytes.Length-read);if(n<=0)return;read+=n;}
+            string body=Encoding.ASCII.GetString(bytes);Array.Clear(bytes,0,bytes.Length);
+            if(!body.StartsWith("code=",StringComparison.Ordinal)||_stopped||_offer==null||!_offer.TryClaim(body.Substring(5)))
+            {Reply(ssl,403,MailQueryResult.Fail("pairing_invalid"));return;}
+            var proposal=new MailApiPairing{BindAddress=_bind.ToString(),ReaderAddress=remote.ToString(),ReaderCertificateSha256=clientPin,Port=Port};
+            proposal.Validate();
+            Func<bool> run=()=>!_stopped&&!_offer.Expired&&_approve(proposal);
+            bool approved=false;
+            if(_sta==null){approved=run();}
+            else
+            {
+                var tcs=new TaskCompletionSource<bool>();
+                _sta.Post(_=>{
+                    if(_stopped||_offer.Expired||tcs.Task.IsCompleted){tcs.TrySetResult(false);return;}
+                    try{tcs.TrySetResult(run());}catch{tcs.TrySetResult(false);}
+                },null);
+                if(tcs.Task.Wait(_offer.RemainingMilliseconds))approved=tcs.Task.Result;
+                else tcs.TrySetResult(false);
+            }
+            if(_stopped)return;
+            if(!approved||_offer.Expired){Reply(ssl,403,MailQueryResult.Fail("pairing_denied_or_expired"));return;}
+            // Only the server commits the candidate after the local approval
+            // returned in time; a late dialog or a failed write cannot grant access.
+            lock(_gate)
+            {
+                if(_stopped||_offer.Expired){Reply(ssl,403,MailQueryResult.Fail("pairing_denied_or_expired"));return;}
+                try{_persist(proposal);}catch{Reply(ssl,409,MailQueryResult.Fail("pairing_save_failed"));return;}
+                _paired=proposal;
+            }
+            Reply(ssl,200,new MailQueryResult{Ok=true});
         }
         private static string Line(Stream stream, int max)
         {

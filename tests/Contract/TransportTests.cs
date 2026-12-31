@@ -42,8 +42,67 @@ class TransportTests
  }
  static string Post(int port,string pin,X509Certificate2 cert,string path,string body)
  {return Request(port,pin,cert,"POST "+path+" HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "+Encoding.ASCII.GetByteCount(body)+"\r\n\r\n"+body);}
+ public static void RunPairingFixture(string path)
+ {
+  var offer=new MailPairingOffer();
+  using(var server=new MailApiServer(IPAddress.Loopback,0,Cert("synthetic-pair-server",false),null,
+   req=>new MailQueryResult{Ok=true,Connected=true},offer,p=>true,p=>p.Save(path)))
+  {
+   server.Start();
+   Console.WriteLine("{\"version\":1,\"host\":\"127.0.0.1\",\"port\":"+server.Port+
+    ",\"serverPin\":\""+server.ServerPin+"\",\"code\":\""+offer.Code+"\",\"expiresUtc\":\""+offer.ExpiresUtc.ToString("o")+"\"}");
+   Console.Out.Flush();
+   Console.ReadLine();
+  }
+ }
+ static void AutoPairing()
+ {
+  var path=Path.Combine(Path.GetTempPath(),"pairing-"+Guid.NewGuid().ToString("N")+".json");
+  try{
+   using(var client=Cert("new-reader",true))
+   using(var other=Cert("other-reader",true))
+   {
+    var offer=new MailPairingOffer();
+    int approved=0,reads=0;
+    using(var server=new MailApiServer(IPAddress.Loopback,0,Cert("pair-server",false),null,req=>{reads++;return new MailQueryResult{Ok=true};},offer,
+      p=>{approved++;return true;},p=>p.Save(path)))
+    {
+     server.Start();int port=server.Port;string pin=server.ServerPin;
+     Assert(Rejected(port,pin,client)&&reads==0,"unpaired cannot read");
+     Assert(Rejected(port,pin,null)&&reads==0,"unpaired requires certificate");
+     Assert(Post(port,pin,client,"/v1/pair","code="+new string('0',32)).Contains("403 Error")&&approved==0,"wrong code cannot prompt");
+     Assert(Post(port,pin,client,"/v1/pair","code="+offer.Code).Contains("200 OK")&&approved==1,"approved pairing");
+     var saved=MailApiPairing.Load(path);
+     Assert(saved.ReaderCertificateSha256==MailApiServer.Fingerprint(client)&&saved.ReaderAddress=="127.0.0.1"&&saved.Port==port,"save actual authenticated client");
+     Assert(Request(port,pin,client,"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK")&&reads==1,"approved client can read");
+     Assert(Rejected(port,pin,other)&&reads==1,"unapproved cert cannot read after pairing");
+     Assert(Post(port,pin,client,"/v1/pair","code="+offer.Code).Contains("400 Error")&&approved==1,"pair request cannot replay");
+     Assert(!server.ReplyEnabled&&!server.PushManagementEnabled,"new pairing does not grant write permissions");
+    }
+    var denied=new MailPairingOffer();int denials=0;
+    using(var server=new MailApiServer(IPAddress.Loopback,0,Cert("denied-server",false),null,req=>{reads++;return new MailQueryResult{Ok=true};},denied,p=>{denials++;return false;},p=>{throw new Exception("denied must not persist");}))
+    {
+     server.Start();var port=server.Port;var pin=server.ServerPin;
+     Assert(Post(port,pin,client,"/v1/pair","code="+denied.Code).Contains("403 Error")&&denials==1,"local denial");
+     Assert(Rejected(port,pin,client)&&reads==1,"denied reader cannot access");
+    }
+    var badSave=new MailPairingOffer();
+    using(var server=new MailApiServer(IPAddress.Loopback,0,Cert("save-failed-server",false),null,req=>{reads++;return new MailQueryResult{Ok=true};},badSave,p=>true,p=>{throw new IOException("synthetic save failure");}))
+    {
+     server.Start();var port=server.Port;var pin=server.ServerPin;
+     Assert(Post(port,pin,client,"/v1/pair","code="+badSave.Code).Contains("409 Error"),"save failure reported");
+     Assert(Rejected(port,pin,client)&&reads==1,"failed save cannot grant read access");
+    }
+    var now=DateTime.UtcNow;var expiring=new MailPairingOffer(()=>now);
+    now=now.AddMinutes(6);
+    Assert(expiring.Expired&&!expiring.TryClaim(expiring.Code),"expired offer cannot be claimed");
+   }
+  }finally{if(File.Exists(path))File.Delete(path);}
+  Console.WriteLine("One-time pairing, local approval, deny and expiry, exact authenticated peer, persistence and replay tests passed.");
+ }
  public static void Run()
  {
+  AutoPairing();
   using(var client=Cert("reader",true))
   using(var rejected=Cert("other",true))
   {

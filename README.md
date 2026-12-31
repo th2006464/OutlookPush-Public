@@ -2,7 +2,7 @@
 
 Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushPlus 手机通知和可选的本地网络 AI 邮件查询及受控回复。
 
-**当前版本：v1.0.16 · 通用公开版**。基于成熟的 OutlookPush v1.0.14 功能整理，公开版具有独立配置、版本历史及签名更新信任根，不内置任何使用者的 Token、网络地址、配对证书或账号。
+**当前版本：v1.0.20 · 通用公开版**。基于成熟的 OutlookPush v1.0.14 功能整理，公开版具有独立配置、版本历史及签名更新信任根，不内置任何使用者的 Token、网络地址、配对证书或账号。
 
 [下载最新正式版](https://github.com/th2006464/OutlookPush-Public/releases/latest) · [AI 邮件接口接入指南](docs/AI-INTEGRATION.md) · [技术设计](docs/ARCHITECTURE.md) · [版本记录](CHANGELOG.md)
 
@@ -14,9 +14,9 @@ Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushP
 ## 快速使用
 1. 下载 Release 中的 OutlookPush.exe 与 SHA256SUMS；在 PowerShell 用 Get-FileHash .\OutlookPush.exe -Algorithm SHA256 核对。
 2. 打开经典版 Outlook，运行 EXE，双击托盘图标进入设置。
-3. 登录 [PushPlus](https://www.pushplus.plus)，填写自己的 Token，选择通知内容并测试推送。
+3. 如需消息推送，登录 [PushPlus](https://www.pushplus.plus)，填写自己的 Token，选择通知内容并测试推送。
 4. 按需勾选消息推送、开机启动、守护进程。只需要通知时保持邮件接口及远程回复关闭。
-5. 如需让 AI 辅助处理邮件，参阅 [AI 接入指南](docs/AI-INTEGRATION.md)。读取与回复权限彼此独立，默认均关闭。
+5. 如需让 AI 辅助处理邮件，右键托盘开启「邮件只读接口」。首次自动生成配对信息，复制给自己的 AI；AI 发起配对后，本机点击允许，即保存设备 IP 和公开证书指纹。无需手工创建 JSON。读取、回复和远程推送管理权限彼此独立，默认均关闭。详见 [AI 接入指南](docs/AI-INTEGRATION.md)。
 
 ## 核心功能
 - Outlook COM 事件驱动：默认 Inbox 根目录新邮件监听、断开重连、短时间补查、首次运行基线与持久去重。
@@ -33,7 +33,7 @@ Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushP
 全部保存在 %APPDATA%\OutlookPush-Public\，不读取其他版本配置。
 - config.json：通知和程序设置；Token 用 DPAPI 保护。
 - state.json：去重状态；logs\：滚动日志，可能含主题及发件人。
-- mail-api-pairing.json：使用者本机与读取机的确切地址、公开证书指纹及端口；没有默认文件。
+- mail-api-pairing.json：使用者本机与读取机的确切地址、公开证书指纹及端口；首次批准配对后自动创建。
 - reply-attempts\：远程回复防重尝试状态，不保存完整正文。
 
 ## 开发与构建
@@ -70,3 +70,11 @@ dotnet run --project tests/Contract/Contract.csproj -c Release
 - POST `/v1/push`：仅接受 `Content-Type: application/x-www-form-urlencoded` 和严格的 `enabled=true` 或 `enabled=false`。同一目标重复请求不会重置恢复时间。失败不报告成功；超时后先查询状态。
 - 已配对客户端：`python3 tools/dot_reader.py --server-pin <SERVER_SHA256> --push-status`；用户明确要求开启/关闭时使用 `--set-push true` 或 `--set-push false`（公共版本还需传入已配对主机与证书目录）。
 - 关闭时取消待处理及重试任务，已被服务端接受的通知无法撤回；重新开启只发送恢复后收到的邮件，不补发之前的历史。无已配置令牌时拒绝远程开启。邮件监控与读取接口独立，不会因关闭消息推送而停用。
+
+
+## v1.0.20 · 首次设备配对
+
+- 首次开启「邮件只读接口」时自动选择本机私有 IPv4（多个地址时让用户选择），生成短期服务器证书和 5 分钟一次性随机配对信息。
+- AI 在自己的读取设备运行 `tools/pair_reader.py`，从标准输入读取复制的配对信息，自动生成或复用自己的客户端证书；TLS 验证服务器指纹后才提交配对码。Windows 仅在本机用户确认真实来源 IP 和客户端指纹后保存配对。拒绝、超时、错误码及保存失败均不授予访问。
+- 未配对时禁止所有邮件查询、发送及推送管理；配对后严格限制同一来源 IPv4 与客户端证书，写入权限仍须另行开启。已有配对继续工作；网络或读取设备变化时从托盘重新配对。
+- 完成合约、TLS、Python 生成/复用证书、跨语言真实 loopback 握手及模拟批准、失败保护验证。Windows 真实弹窗和企业安全软件兼容性仍须在实际目标机验收。

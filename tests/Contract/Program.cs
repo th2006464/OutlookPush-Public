@@ -6,6 +6,7 @@ class Program
  static void Assert(bool c,string m) { if(!c)throw new Exception(m); }
  static void Reject(string method,string target){ MailRequest r; Assert(!MailApiContract.TryParse(method,target,out r),"accepted "+method+" "+target); }
  static void Main(string[] args){
+  if(args.Length==2&&args[0]=="--pairing-fixture"){TransportTests.RunPairingFixture(args[1]);return;}
   if(args.Length==4&&args[0]=="--verify-release"){
    var signed=SignedUpdateManifest.Parse(SignedUpdateManifest.ReadManifest(args[1]));
    Assert(signed.IsNewerThan(args[3]),"real signed version is not newer");

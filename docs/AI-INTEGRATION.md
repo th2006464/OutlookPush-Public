@@ -5,12 +5,31 @@
 ## 1. 原理
 AI 的本地 Python 客户端使用 HTTPS / TLS 1.2 与 Windows OutlookPush 连接；OutlookPush 再通过 Outlook COM/MAPI 访问当前用户的默认邮箱文件夹。
 
-- 只有用户在托盘手工开启「邮件只读接口」后 Windows 才监听指定本机 IPv4；严格核对连接来源 IPv4。
+- 只有用户在托盘手工开启「邮件只读接口」后 Windows 才监听指定本机 IPv4。首次配对窗口不开放邮箱端点；配对通过后严格核对连接来源 IPv4。
 - Windows 校验读取设备的客户端证书 DER SHA-256 指纹。客户端必须持有对应私钥，并另外核验 Windows 会话生成的自签名服务器证书 DER SHA-256 指纹。在验证服务器指纹之前不发送 HTTP 数据。
 - 服务器使用临时 RSA 2048 自签名证书（有效期 30 天）；重新启用接口或重启后指纹可能改变。每次从 Windows 托盘可信地取得新的公开指纹，不可随意信任陌生证书或跳过验证。
 - 客户端证书和私钥由读取设备生成；只向 Windows 所有者提供公开指纹。严禁把任何私钥、PushPlus Token、邮箱密码上传或发给其他人。
 
-## 2. AI 执行环境生成自己的证书
+## 2. 推荐：v1.0.20 一键首次配对（无需手工 JSON）
+
+1. Windows 用户打开经典 Outlook 和 OutlookPush-Public，右键托盘勾选「邮件只读接口」。如果没有已保存配对，程序自动选择本机私有 IPv4，多网卡时请用户选择 AI 能访问的地址。
+2. 点击「复制配对信息」，把完整信息发给自己的 AI。信息包含 Windows 地址、端口、服务器公开证书指纹、5 分钟有效的一次性配对码；不得发给其他人。
+3. AI 在**能够访问 Windows 私有 IPv4 的受信任执行设备**下载本仓库的 `tools/dot_reader.py` 和 `tools/pair_reader.py`（同目录），确认 Python 3.9+ 和 OpenSSL 可用。将刚收到的完整配对文本通过标准输入交给脚本，不写入公开日志、不放到命令行参数：
+
+~~~sh
+python3 tools/pair_reader.py
+~~~
+
+   在标准输入粘贴完整配对信息，EOF 结束输入。AI 执行器也可通过安全的 stdin 参数直接传入文本。脚本默认在用户私有目录为目标主机生成/复用客户端证书，私钥不发送、不覆盖已有证书；也可指定 `--cert-dir`。短期码仅在服务器指纹验证后通过 TLS 发送。
+4. Windows 弹出本机确认对话框，显示真实读取设备 IPv4 与该设备证书 SHA256 指纹。确认确实是自己的 AI 后点击「是」；未确认时绝不允许读取。有效期到、拒绝或保存失败请重新开启接口生成新配对信息。
+5. 脚本输出 `paired`、`host`、`port`、`serverPin`、`certDir` 及 `healthVerified`。后续每次查询均使用实际返回的证书目录（`--cert-dir`）、服务器地址与服务器指纹。健康检查异常时先核查 Outlook 和连接状态，不重复提交已消费配对码。
+6. Windows 自动保存配对，之后仍须在每次程序启动时手动开启只读接口。服务器证书随接口重新开启而更新，需从可信的本机界面复制新的服务器公开指纹。更换读取设备/地址时选择「重新配对读取设备」，旧配对直到新请求获本机批准并保存成功才替换。
+
+**安全说明：** 只接受私有网络及持有客户端证书私钥的 TLS 连接；配对窗口只允许提交配对申请，不提供邮箱或其他接口。错误码限次，配对码成功申请后即失效，必须本机确认；切勿关闭防火墙、安全软件或开放公网。首次配对不能自动启用远程发信或远程消息推送管理。
+
+## 3. 可选：手工配对（旧版本或高级用户）
+
+### 在 AI 执行环境生成自己的证书
 macOS/Linux 或具备 OpenSSL 的环境：
 
 ~~~sh
@@ -26,7 +45,7 @@ openssl x509 -in client.crt -outform DER | openssl dgst -sha256
 
 上一步打印的 64 位十六进制 SHA256 为客户端公开证书指纹。只共享这个指纹，不要共享 client.key。需 Python 3 和 OpenSSL（不同操作系统的安装方式不同）。
 
-## 3. Windows 用户配置本地配对
+### Windows 用户配置本地配对
 
 使用 ipconfig 或系统网络详细信息确认 Windows 和读取设备 IPv4。以下均为示例，必须改成自己的地址和上一步的客户端证书指纹：
 
@@ -54,7 +73,7 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --folder sent --days 30 --limit 2 --body
 ~~~
 
-默认端口 18765，可用 --port 修改；--cert-dir 指定包含 client.crt 与 client.key 的目录。只读取用户授权范围内的信息，不要将原始邮件正文、地址、EntryID 写入公共日志或开源项目。
+默认端口 18765，可用 --port 修改；--cert-dir 指定首次配对脚本输出的目录（包含 client.crt 与 client.key），或手工证书目录。只读取用户授权范围内的信息，不要将原始邮件正文、地址、EntryID 写入公共日志或开源项目。
 
 | HTTPS 路由 | 功能 |
 | --- | --- |
@@ -80,6 +99,7 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 --reply-mode single 为单独回复原 Reply-To。预览含 From/To/CC/Subject、draftBody、draftPlainText、draftFormat、draftHtml（适用时）、省略普通附件和缺失图像的数量。默认预览另返回 quoteMode=signature_only、signatureText（无法安全提取时缺省）、hasReplySignature；需确认实际签名，若明确需要原引用或合法内嵌图，传 --quote-mode native，原有严格审核不变。健康检查返回 replyQuoteModes 和 defaultQuoteMode。输入一行内配对的 **重点** 支持加粗，其他输入转义，不执行 HTML。草稿 30 分钟内有效、一次性；关闭回复权限撤销草稿。服务器发送前核对原邮件正文、账号、完整收件人、主题、签名与附件省略数量；signature_only 不比较会被全部丢弃的临时附件身份，native 则继续核对引用与图片摘要。发生实际不一致时拒绝，并仅返回不含邮件正文或地址的差异字段类型。提交 Outlook 不等于对方已收到；结果未知时禁止自动重试，先核查发件箱/已发送。逐封批准由 AI 客户端负责，接口本身不能识别聊天中的真人批准。
 
 ## 6. 故障排查
+- pairing_invalid / pairing_denied_or_expired / pairing_save_failed：首次配对码错误、过期、本机未批准或保存失败；请关闭接口并重新开启，在本机确认后再测试。
 - Connection refused：本机 IPv4、接口开关、端口、防火墙与 Outlook 运行状态。
 - TLS certificate fingerprint mismatch：由 Windows 所有者复制本次公开服务器指纹并核对，绝不能忽略。
 - 握手失败：检查来源 IP、客户端证书指纹与私钥是否匹配、证书有效期。
