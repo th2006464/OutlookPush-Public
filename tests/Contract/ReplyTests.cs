@@ -67,6 +67,14 @@ class ReplyTests
   Assert(service.Handle("prepare","entryId=BA&body=hello&quoteMode=native").QuoteMode=="native","explicit native quote");
   Assert(!service.Handle("prepare","entryId=BA&body=hello&quoteMode=invalid").Ok,"unknown quote mode rejected");
   Assert(!service.Handle("send","draftId="+original.DraftId+"&quoteMode=native").Ok,"quote mode cannot be changed at submit");
+  var shortA=new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","stable-source",quoteMode:"signature_only",signatureText:"signature",omittedAttachmentCount:1,omissionDigest:"temporary-CID-a");
+  var shortB=new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","stable-source",quoteMode:"signature_only",signatureText:"signature",omittedAttachmentCount:1,omissionDigest:"temporary-CID-b");
+  Assert(shortA.SameAs(shortB),"discarded temporary attachment identity must not block a signature-only reply");
+  Assert(!shortA.SameAs(new ReplyTarget("AB","other@example.invalid","RE: test","from@example.invalid","stable-source",quoteMode:"signature_only",signatureText:"signature",omittedAttachmentCount:1)),"signature-only still verifies recipients");
+  Assert(!shortA.SameAs(new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","changed-source",quoteMode:"signature_only",signatureText:"signature",omittedAttachmentCount:1)),"signature-only still verifies source");
+  Assert(!shortA.SameAs(new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","stable-source",quoteMode:"signature_only",signatureText:"changed",omittedAttachmentCount:1)),"signature-only still verifies signature");
+  Assert(!shortA.SameAs(new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","stable-source",quoteMode:"signature_only",signatureText:"signature",omittedAttachmentCount:2)),"signature-only still verifies omission count");
+  Assert(!new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","stable-source",omissionDigest:"a").SameAs(new ReplyTarget("AB","to@example.invalid","RE: test","from@example.invalid","stable-source",omissionDigest:"b")),"native reply retains attachment identity checks");
   Console.WriteLine("Reply preview, exact recipient, separate authorization and durable deduplication tests passed");
  }
 }

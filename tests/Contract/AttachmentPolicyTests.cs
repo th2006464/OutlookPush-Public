@@ -49,12 +49,12 @@ class AttachmentPolicyTests
       mode:mode,quoteMode:quoteMode,omittedAttachmentCount:2,omissionDigest:changedOmission?changed.OmissionDigest:plan.OmissionDigest),
       (target,body)=>{submits++;});
    service.SetEnabled(true);
-   var preview=service.Handle("prepare","entryId=AA&body=candidate&replyMode=all");
+   var preview=service.Handle("prepare","entryId=AA&body=candidate&replyMode=all&quoteMode=native");
    Assert(preview.Ok&&preview.OmittedAttachmentCount==2&&submits==0,"preview reports omitted count but sends nothing");
    changedOmission=true;
    Assert(!service.Handle("send","draftId="+preview.DraftId).Ok&&submits==0,"changed omission set rejected before submission");
    changedOmission=false;
-   preview=service.Handle("prepare","entryId=AA&body=candidate&replyMode=all");
+   preview=service.Handle("prepare","entryId=AA&body=candidate&replyMode=all&quoteMode=native");
    Assert(preview.Ok&&service.Handle("send","draftId="+preview.DraftId).Ok&&submits==1,"reviewed omission set synthetic send");
    Assert(!service.Handle("send","draftId="+preview.DraftId).Ok&&submits==1,"replay after omission rejected");
   }

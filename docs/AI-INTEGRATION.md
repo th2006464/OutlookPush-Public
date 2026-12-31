@@ -77,7 +77,7 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --send-reply '<已批准的draftId>' --confirm-approved
 ~~~
 
---reply-mode single 为单独回复原 Reply-To。预览含 From/To/CC/Subject、draftBody、draftPlainText、draftFormat、draftHtml（适用时）、省略普通附件和缺失图像的数量。默认预览另返回 quoteMode=signature_only、signatureText（无法安全提取时缺省）、hasReplySignature；需确认实际签名，若明确需要原引用或合法内嵌图，传 --quote-mode native，原有严格审核不变。健康检查返回 replyQuoteModes 和 defaultQuoteMode。输入一行内配对的 **重点** 支持加粗，其他输入转义，不执行 HTML。草稿 30 分钟内有效、一次性；关闭回复权限撤销草稿。服务器发送前核对原邮件、账号、收件人、引用与图片摘要，任何变化均拒绝。提交 Outlook 不等于对方已收到；结果未知时禁止自动重试，先核查发件箱/已发送。逐封批准由 AI 客户端负责，接口本身不能识别聊天中的真人批准。
+--reply-mode single 为单独回复原 Reply-To。预览含 From/To/CC/Subject、draftBody、draftPlainText、draftFormat、draftHtml（适用时）、省略普通附件和缺失图像的数量。默认预览另返回 quoteMode=signature_only、signatureText（无法安全提取时缺省）、hasReplySignature；需确认实际签名，若明确需要原引用或合法内嵌图，传 --quote-mode native，原有严格审核不变。健康检查返回 replyQuoteModes 和 defaultQuoteMode。输入一行内配对的 **重点** 支持加粗，其他输入转义，不执行 HTML。草稿 30 分钟内有效、一次性；关闭回复权限撤销草稿。服务器发送前核对原邮件正文、账号、完整收件人、主题、签名与附件省略数量；signature_only 不比较会被全部丢弃的临时附件身份，native 则继续核对引用与图片摘要。发生实际不一致时拒绝，并仅返回不含邮件正文或地址的差异字段类型。提交 Outlook 不等于对方已收到；结果未知时禁止自动重试，先核查发件箱/已发送。逐封批准由 AI 客户端负责，接口本身不能识别聊天中的真人批准。
 
 ## 6. 故障排查
 - Connection refused：本机 IPv4、接口开关、端口、防火墙与 Outlook 运行状态。

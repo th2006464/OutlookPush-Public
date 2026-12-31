@@ -185,25 +185,19 @@ namespace OutlookPush.MailApi
             bool? hasSignature=signature==null?(bool?)null:!string.IsNullOrWhiteSpace(signature);
             OL.Attachments attachments=null;
             int omittedCount;
-            string omissionDigest;
             try
             {
                 attachments=reply.Attachments;
                 omittedCount=attachments.Count;
                 if(omittedCount>NativeAttachmentPolicy.MaximumCount)throw new ReplyFailure("reply_attachment_count_invalid");
-                var snapshots=new List<string>();
-                for(int i=1;i<=omittedCount;i++)
-                {
-                    OL.Attachment a=null;
-                    try{a=attachments[i];snapshots.Add(SnapshotAttachment(a,i).OmissionFingerprint());}
-                    finally{Release(a);}
-                }
-                omissionDigest=NativeAttachmentPolicy.Hash(string.Join(";",snapshots));
-                // Preview only inspects metadata. No mutation is required until submit.
+                // Outlook may regenerate CIDs and attachment metadata for each
+                // unsaved reply. This mode will remove EVERY attachment, so bind
+                // the stable original body, verified signature and omission count,
+                // not the identity of discarded temporary attachment objects.
                 var target=new ReplyTarget(source.EntryID.ToUpperInvariant(),set.To,reply.Subject??"",from,
-                    NativeAttachmentPolicy.Hash("signature_only\0"+sourceText+"\0"+signatureText+"\0"+omissionDigest),
+                    NativeAttachmentPolicy.Hash("signature_only\0"+sourceText+"\0"+signatureText),
                     cc:set.Cc,mode:mode,nativeHtml:false,hasReplySignature:hasSignature,omittedAttachmentCount:omittedCount,
-                    omissionDigest:omissionDigest,quoteMode:"signature_only",signatureText:signature);
+                    quoteMode:"signature_only",signatureText:signature);
                 if(expected==null)return target;
                 if(!expected.SameAs(target))throw new ReplyFailure("reply_preview_changed");
                 for(int i=omittedCount;i>=1;i--)attachments.Remove(i);

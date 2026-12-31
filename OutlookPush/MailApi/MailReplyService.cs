@@ -17,8 +17,25 @@ namespace OutlookPush.MailApi
         public readonly bool? HasReplySignature;
         public ReplyTarget(string entryId,string to,string subject,string from,string quoteDigest="",string cc="",string mode="all",bool nativeHtml=false,bool? hasReplySignature=null,int omittedAttachmentCount=0,string omissionDigest="",int omittedUnresolvedImageCount=0,string missingImageDigest="",string quoteMode="native",string signatureText=null)
         {EntryId=entryId;To=to;Cc=cc;Subject=subject;From=from;QuoteDigest=quoteDigest;Mode=mode;NativeHtml=nativeHtml;HasReplySignature=hasReplySignature;OmittedAttachmentCount=omittedAttachmentCount;OmissionDigest=omissionDigest;OmittedUnresolvedImageCount=omittedUnresolvedImageCount;MissingImageDigest=missingImageDigest;QuoteMode=quoteMode;SignatureText=signatureText;}
+        // Safe field names only: never return mail content or addresses in diagnostics.
+        public string Difference(ReplyTarget other)
+        {
+            if(other==null)return "target_missing";
+            var fields=new List<string>();
+            if(EntryId!=other.EntryId)fields.Add("entry");
+            if(To!=other.To||Cc!=other.Cc)fields.Add("recipients");
+            if(Subject!=other.Subject)fields.Add("subject");
+            if(From!=other.From)fields.Add("account");
+            if(QuoteDigest!=other.QuoteDigest)fields.Add("source_or_quote");
+            if(Mode!=other.Mode||QuoteMode!=other.QuoteMode||NativeHtml!=other.NativeHtml)fields.Add("mode");
+            if(HasReplySignature!=other.HasReplySignature||SignatureText!=other.SignatureText)fields.Add("signature");
+            if(OmittedAttachmentCount!=other.OmittedAttachmentCount)fields.Add("attachment_count");
+            if(QuoteMode!="signature_only"&&OmissionDigest!=other.OmissionDigest)fields.Add("attachment_identity");
+            if(OmittedUnresolvedImageCount!=other.OmittedUnresolvedImageCount||MissingImageDigest!=other.MissingImageDigest)fields.Add("missing_images");
+            return string.Join("_",fields);
+        }
         public bool SameAs(ReplyTarget other)
-        {return other!=null&&EntryId==other.EntryId&&To==other.To&&Cc==other.Cc&&Subject==other.Subject&&From==other.From&&QuoteDigest==other.QuoteDigest&&Mode==other.Mode&&NativeHtml==other.NativeHtml&&HasReplySignature==other.HasReplySignature&&OmittedAttachmentCount==other.OmittedAttachmentCount&&OmissionDigest==other.OmissionDigest&&OmittedUnresolvedImageCount==other.OmittedUnresolvedImageCount&&MissingImageDigest==other.MissingImageDigest&&QuoteMode==other.QuoteMode&&SignatureText==other.SignatureText;}
+        {return other!=null&&EntryId==other.EntryId&&To==other.To&&Cc==other.Cc&&Subject==other.Subject&&From==other.From&&QuoteDigest==other.QuoteDigest&&Mode==other.Mode&&NativeHtml==other.NativeHtml&&HasReplySignature==other.HasReplySignature&&OmittedAttachmentCount==other.OmittedAttachmentCount&&(QuoteMode=="signature_only"||OmissionDigest==other.OmissionDigest)&&OmittedUnresolvedImageCount==other.OmittedUnresolvedImageCount&&MissingImageDigest==other.MissingImageDigest&&QuoteMode==other.QuoteMode&&SignatureText==other.SignatureText;}
     }
     // Invoked exclusively on the Outlook STA. The paired client must first show
     // the user the returned exact draft and get explicit authorization to send.
@@ -91,7 +108,7 @@ namespace OutlookPush.MailApi
             catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
             catch(Exception){return MailQueryResult.Fail("source_or_recipient_unavailable");}
             if(!Enabled)return MailQueryResult.Fail("reply_disabled");
-            if(!draft.Target.SameAs(fresh))return MailQueryResult.Fail("source_or_recipient_changed");
+            if(!draft.Target.SameAs(fresh))return new MailQueryResult{Ok=false,Error="source_or_recipient_changed",Diagnostic=draft.Target.Difference(fresh)};
             // Keep only opaque hashes and attempt status/date, never plaintext
             // recipients/subjects/IDs/bodies. CreateNew and Flush(true) precede
             // any possible Outlook send, so uncertain attempts are not retried.
