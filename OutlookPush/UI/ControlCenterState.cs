@@ -13,7 +13,7 @@ namespace OutlookPush.UI
     // Presentation state is derived from actual local service/config state. No grants here.
     internal sealed class ControlCenterState
     {
-        internal const int DefaultClientHeight=405,RowHeight=44;
+        internal const int DefaultClientHeight=365,RowHeight=44;
         internal static readonly IReadOnlyList<ControlFeature> PrimaryFeatures=Array.AsReadOnly(new[]{ControlFeature.Push,ControlFeature.Read,ControlFeature.Reply,ControlFeature.RemotePush});
         internal static string Title(ControlFeature feature)
         {
@@ -25,6 +25,16 @@ namespace OutlookPush.UI
         internal bool PushEnabled,HasToken,ListenerRunning,Paired,ReplyEnabled,RemotePushEnabled,AutoStart,GuardEnabled,CheckingUpdates;
         internal string OutlookStatus,LastMail;
         internal bool OutlookConnected;
+        internal string CompactStatus(ControlFeature feature)
+        {
+            bool paired=ListenerRunning&&Paired;
+            switch(feature){
+                case ControlFeature.Push:return !HasToken?"未配置":"";
+                case ControlFeature.Read:return paired?"已配对":ListenerRunning?"待配对":"";
+                case ControlFeature.Reply:case ControlFeature.RemotePush:return paired?"":"需配对";
+                default:return "";
+            }
+        }
         internal ControlFeatureState Get(ControlFeature feature)
         {
             bool paired=ListenerRunning&&Paired;

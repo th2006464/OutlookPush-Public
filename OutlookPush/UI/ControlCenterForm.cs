@@ -62,7 +62,8 @@ namespace OutlookPush.UI
         private readonly Action<ControlFeature> _toggle;
         private readonly ControlCenterPalette _palette=ControlCenterPalette.Create();
         private readonly Dictionary<ControlFeature,LiveSwitch> _switches=new Dictionary<ControlFeature,LiveSwitch>();
-        private readonly Dictionary<ControlFeature,Label> _hints=new Dictionary<ControlFeature,Label>();
+        private readonly Dictionary<ControlFeature,Label> _rowStatus=new Dictionary<ControlFeature,Label>();
+        private readonly ToolTip _tips=new ToolTip();
         private readonly Timer _timer;
         private readonly Dictionary<string,Font> _fonts=new Dictionary<string,Font>();
         private Image _brandImage;
@@ -91,7 +92,7 @@ namespace OutlookPush.UI
             var icon=new PictureBox{Size=new Size(30,30),SizeMode=PictureBoxSizeMode.Zoom,Margin=new Padding(2,1,0,1)};
             try{_brandImage=Icon.ToBitmap();icon.Image=_brandImage;}catch{}
             header.Controls.Add(icon,0,0);
-            var name=TextLabel("Outlook Push",14,true,_palette.Text);name.Anchor=AnchorStyles.Left;
+            var name=TextLabel("Outlook Push",13,true,_palette.Text);name.Anchor=AnchorStyles.Left;
             header.Controls.Add(name,1,0);
             var version=TextLabel("v"+AppInfo.Version,9,false,_palette.Secondary);version.Anchor=AnchorStyles.Right;header.Controls.Add(version,2,0);root.Controls.Add(header,0,0);
 
@@ -116,7 +117,7 @@ namespace OutlookPush.UI
                 AddRow(primaryCard,SwitchRow(feature,ControlCenterState.Title(feature)));
             }
             AddRow(column,primaryCard);
-            var note=TextLabel("开关立即生效，关闭窗口不退出程序。",8.5f,false,_palette.Secondary);note.Margin=new Padding(4,3,0,1);AddRow(column,note);
+            var note=TextLabel("开关立即生效，关闭窗口不退出。",8.5f,false,_palette.Secondary);note.Margin=new Padding(4,3,0,1);AddRow(column,note);
 
             // Low-frequency actions in one native menu, rather than repeated buttons.
             _more=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=false};
@@ -125,12 +126,20 @@ namespace OutlookPush.UI
             _more.Items.Add(MoreItem("重新配对读取设备",rePair));
             _more.Items.Add(new ToolStripSeparator());_more.Items.Add(MoreItem("查看日志",logFolder));
 
-            var footer=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1,Margin=new Padding(0,5,0,0)};
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var left=ActionBar();_connection=ActionButton("连接信息",connectInfo);left.Controls.Add(_connection);
-            Button moreButton=null;moreButton=ActionButton("更多",()=>_more.Show(moreButton,new Point(0,moreButton.Height)));left.Controls.Add(moreButton);
-            footer.Controls.Add(left,0,0);
-            var right=ActionBar();right.Controls.Add(ActionButton("高级设置",settings));_update=ActionButton("检查更新",checkUpdates,true);right.Controls.Add(_update);footer.Controls.Add(right,1,0);
+            // Explicit, equal-width columns: a WinForms flow layout can wrap
+            // the last button at high DPI even when there is room across the window.
+            var footer=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=4,RowCount=1,Margin=new Padding(0,5,0,0)};
+            for(int i=0;i<4;i++)footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
+            footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _connection=ActionButton("连接信息",connectInfo);
+            Button moreButton=null;moreButton=ActionButton("更多",()=>_more.Show(moreButton,new Point(0,moreButton.Height)));
+            var advanced=ActionButton("高级设置",settings);_update=ActionButton("检查更新",checkUpdates,true);
+            var actions=new[]{_connection,moreButton,advanced,_update};
+            for(int i=0;i<actions.Length;i++)
+            {
+                var b=actions[i];b.AutoSize=false;b.MinimumSize=Size.Empty;b.Height=34;b.Dock=DockStyle.Fill;
+                b.Padding=new Padding(0,0,0,0);b.Margin=new Padding(i==0?0:4,2,0,2);footer.Controls.Add(b,i,0);
+            }
             root.Controls.Add(footer,0,2);
             _timer=new Timer{Interval=750};_timer.Tick+=(s,e)=>{if(Visible&&!_handling)RefreshState();};_timer.Start();
             Shown+=(s,e)=>{
@@ -174,19 +183,20 @@ namespace OutlookPush.UI
         {AddRow(card,new Panel{BackColor=_palette.Border,Height=1,Dock=DockStyle.Top,Margin=new Padding(0,0,0,0)});}
         private TableLayoutPanel SwitchRow(ControlFeature feature,string title)
         {
-            var row=new TableLayoutPanel{ColumnCount=2,RowCount=2,Height=ControlCenterState.RowHeight,Dock=DockStyle.Top,Margin=new Padding(0,1,0,1),BackColor=_palette.Surface};
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            row.RowStyles.Add(new RowStyle(SizeType.Percent,50));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));
-            var caption=TextLabel(title,10,true,_palette.Text);caption.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
-            var hint=TextLabel("",8.5f,false,_palette.Secondary);hint.AutoSize=false;hint.AutoEllipsis=true;hint.Dock=DockStyle.Fill;
-            row.Controls.Add(caption,0,0);row.Controls.Add(hint,0,1);_hints.Add(feature,hint);
-            var button=new LiveSwitch(_palette,title);row.Controls.Add(button,1,0);row.SetRowSpan(button,2);
-            button.Anchor=AnchorStyles.Right;_switches.Add(feature,button);
+            // One line per action, measured using the actual control/font sizes,
+            // with a short status tag beside the switch; full guidance is a tooltip.
+            var row=new TableLayoutPanel{ColumnCount=3,RowCount=1,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                MinimumSize=new Size(0,ControlCenterState.RowHeight),Dock=DockStyle.Top,Margin=new Padding(0,1,0,1),Padding=new Padding(0,3,0,3),BackColor=_palette.Surface};
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var caption=TextLabel(title,10,false,_palette.Text);caption.Anchor=AnchorStyles.Left;caption.Margin=new Padding(3,2,3,2);
+            var hint=TextLabel("",8.5f,false,_palette.Secondary);hint.Anchor=AnchorStyles.Right;hint.Margin=new Padding(2,2,6,2);
+            row.Controls.Add(caption,0,0);row.Controls.Add(hint,1,0);_rowStatus.Add(feature,hint);
+            var button=new LiveSwitch(_palette,title);button.Margin=new Padding(3,0,0,0);row.Controls.Add(button,2,0);
+            button.Anchor=AnchorStyles.Right;_switches.Add(feature,button);_tips.SetToolTip(caption,"");
             button.Click+=(s,e)=>{if(_handling)return;_handling=true;try{_toggle(feature);}finally{_handling=false;if(!IsDisposed)RefreshState();}};
             return row;
         }
-        private static FlowLayoutPanel ActionBar()
-        {return new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Dock=DockStyle.Fill,WrapContents=true,Margin=Padding.Empty,Padding=Padding.Empty};}
         private Button ActionButton(string caption,Action action,bool primary=false)
         {
             var b=new Button{Text=caption,Font=CachedFont(9.5f,false),AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
@@ -208,13 +218,14 @@ namespace OutlookPush.UI
             _outlookStatus.Text="Outlook · "+(s.OutlookStatus??"未连接");_outlookStatus.ForeColor=s.OutlookConnected?_palette.Positive:_palette.Secondary;
             _lastMail.Text="最后收信："+(s.LastMail??"—");
             foreach(var pair in _switches){var feature=s.Get(pair.Key);pair.Value.Checked=feature.Checked;pair.Value.Enabled=feature.Enabled;
-                pair.Value.AccessibleDescription=feature.Hint;_hints[pair.Key].Text=feature.Hint;}
+                if(pair.Value.AccessibleDescription!=feature.Hint){pair.Value.AccessibleDescription=feature.Hint;_tips.SetToolTip(pair.Value,feature.Hint);}
+                _rowStatus[pair.Key].Text=s.CompactStatus(pair.Key);}
             _connection.Enabled=s.ListenerRunning;_test.Enabled=s.PushEnabled&&s.HasToken;
             _update.Enabled=!s.CheckingUpdates;_update.Text=s.CheckingUpdates?"检查中…":"检查更新";
         }
         protected override void Dispose(bool disposing)
         {
-            if(disposing){if(_timer!=null){_timer.Stop();_timer.Dispose();}_more?.Dispose();}
+            if(disposing){if(_timer!=null){_timer.Stop();_timer.Dispose();}_more?.Dispose();_tips.Dispose();}
             base.Dispose(disposing);
             if(disposing){_brandImage?.Dispose();_brandImage=null;foreach(var font in _fonts.Values)font.Dispose();_fonts.Clear();}
         }

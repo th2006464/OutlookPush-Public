@@ -14,9 +14,9 @@
     <Description>Outlook Inbox 新邮件 → PushPlus 推送通知（Windows 托盘常驻）</Description>
     <Copyright>Copyright (c) 2026</Copyright>
 
-    <AssemblyVersion>1.0.23.0</AssemblyVersion>
-    <FileVersion>1.0.23.0</FileVersion>
-    <Version>1.0.23.0</Version>
+    <AssemblyVersion>1.0.24.0</AssemblyVersion>
+    <FileVersion>1.0.24.0</FileVersion>
+    <Version>1.0.24.0</Version>
 
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
