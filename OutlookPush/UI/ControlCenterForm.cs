@@ -67,7 +67,9 @@ namespace OutlookPush.UI
         private readonly Dictionary<string,Font> _fonts=new Dictionary<string,Font>();
         private Image _brandImage;
         private readonly Label _outlookStatus,_lastMail;
-        private readonly Button _connection,_rePair,_test,_update;
+        private readonly Button _connection,_update;
+        private readonly ContextMenuStrip _more;
+        private readonly ToolStripMenuItem _test;
         private bool _handling;
 
         internal ControlCenterForm(Func<ControlCenterState> getState,Action<ControlFeature> toggle,Action connectInfo,Action rePair,
@@ -75,59 +77,69 @@ namespace OutlookPush.UI
         {
             _getState=getState;_toggle=toggle;
             Text="Outlook Push · 控制中心";StartPosition=FormStartPosition.CenterScreen;AutoScaleDimensions=new SizeF(96,96);
-            AutoScaleMode=AutoScaleMode.Dpi;ClientSize=new Size(570,680);MinimumSize=new Size(420,400);ShowInTaskbar=false;
+            AutoScaleMode=AutoScaleMode.Dpi;ClientSize=new Size(540,ControlCenterState.DefaultClientHeight);MinimumSize=new Size(410,350);ShowInTaskbar=false;
             MaximizeBox=false;FormBorderStyle=FormBorderStyle.Sizable;Font=new Font("Microsoft YaHei UI",9.5f);
             BackColor=_palette.Background;ForeColor=_palette.Text;
             try{Icon=AppIcon.Load();}catch{}
-            var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(18,12,18,10),BackColor=_palette.Background};
+            var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(14,10,14,9),BackColor=_palette.Background};
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.AutoSize));Controls.Add(root);
 
-            var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,AutoSize=true,Margin=new Padding(0,0,0,10)};
-            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,57));header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            var icon=new PictureBox{Size=new Size(44,44),SizeMode=PictureBoxSizeMode.Zoom,Margin=new Padding(2,3,0,2)};
+            // Compact header: title and version on a single row.
+            var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,AutoSize=true,Margin=new Padding(0,0,0,6)};
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,41));header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var icon=new PictureBox{Size=new Size(30,30),SizeMode=PictureBoxSizeMode.Zoom,Margin=new Padding(2,1,0,1)};
             try{_brandImage=Icon.ToBitmap();icon.Image=_brandImage;}catch{}
             header.Controls.Add(icon,0,0);
-            var headerText=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,AutoSize=true,Margin=Padding.Empty};
-            headerText.Controls.Add(TextLabel("Outlook Push",16,true,_palette.Text),0,0);
-            headerText.Controls.Add(TextLabel("控制中心  ·  v"+AppInfo.Version,9,false,_palette.Secondary),0,1);
-            header.Controls.Add(headerText,1,0);root.Controls.Add(header,0,0);
+            var name=TextLabel("Outlook Push",14,true,_palette.Text);name.Anchor=AnchorStyles.Left;
+            header.Controls.Add(name,1,0);
+            var version=TextLabel("v"+AppInfo.Version,9,false,_palette.Secondary);version.Anchor=AnchorStyles.Right;header.Controls.Add(version,2,0);root.Controls.Add(header,0,0);
 
+            // Keep scroll as a fallback for exceptionally small/zoomed displays only.
             var scroller=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Margin=Padding.Empty,BackColor=_palette.Background};
             root.Controls.Add(scroller,0,1);
-            var column=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,Margin=Padding.Empty,Padding=new Padding(0,0,6,6)};
+            var column=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,Margin=Padding.Empty,Padding=new Padding(0,0,0,2)};
             column.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));scroller.Controls.Add(column);
 
-            var statusCard=Card();var statusRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,AutoSize=true,Margin=Padding.Empty};
-            statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _outlookStatus=TextLabel("Outlook · —",11,true,_palette.Text);_lastMail=TextLabel("最后收到邮件：—",9,false,_palette.Secondary);
-            statusRow.Controls.Add(_outlookStatus,0,0);statusRow.Controls.Add(_lastMail,0,1);
-            var reconnectButton=ActionButton("重新连接",reconnect);statusRow.Controls.Add(reconnectButton,1,0);statusRow.SetRowSpan(reconnectButton,2);
-            statusCard.Controls.Add(statusRow,0,0);AddRow(column,statusCard);
+            var statusCard=Card();var statusRow=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,AutoSize=true,Margin=Padding.Empty};
+            statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,39));statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,61));
+            _outlookStatus=TextLabel("Outlook · —",10,true,_palette.Text);_outlookStatus.Anchor=AnchorStyles.Left;
+            _lastMail=TextLabel("最后收信：—",8.5f,false,_palette.Secondary);_lastMail.AutoSize=false;_lastMail.AutoEllipsis=true;_lastMail.Height=21;_lastMail.Dock=DockStyle.Fill;
+            _lastMail.TextAlign=ContentAlignment.MiddleRight;
+            statusRow.Controls.Add(_outlookStatus,0,0);statusRow.Controls.Add(_lastMail,1,0);
+            AddRow(statusCard,statusRow);AddRow(column,statusCard);
 
-            AddRow(column,SectionLabel("邮件通知"));
-            var pushCard=Card();AddRow(pushCard,SwitchRow(ControlFeature.Push,"消息推送"));
-            var pushActions=ActionBar();_test=ActionButton("测试推送",testPush);pushActions.Controls.Add(_test);AddRow(pushCard,pushActions);AddRow(column,pushCard);
+            var primaryCard=Card();
+            foreach(var feature in ControlCenterState.PrimaryFeatures)
+            {
+                if(primaryCard.RowCount>0)Divider(primaryCard);
+                AddRow(primaryCard,SwitchRow(feature,ControlCenterState.Title(feature)));
+            }
+            AddRow(column,primaryCard);
+            var note=TextLabel("开关立即生效，关闭窗口不退出程序。",8.5f,false,_palette.Secondary);note.Margin=new Padding(4,3,0,1);AddRow(column,note);
 
-            AddRow(column,SectionLabel("AI 邮件接口"));
-            var aiCard=Card();AddRow(aiCard,SwitchRow(ControlFeature.Read,"邮件只读接口"));Divider(aiCard);
-            AddRow(aiCard,SwitchRow(ControlFeature.Reply,"远程发送 / 回复"));Divider(aiCard);
-            AddRow(aiCard,SwitchRow(ControlFeature.RemotePush,"远程推送管理"));
-            var aiActions=ActionBar();_connection=ActionButton("连接信息",connectInfo);_rePair=ActionButton("重新配对",rePair);
-            aiActions.Controls.Add(_connection);aiActions.Controls.Add(_rePair);AddRow(aiCard,aiActions);AddRow(column,aiCard);
+            // Low-frequency actions in one native menu, rather than repeated buttons.
+            _more=new ContextMenuStrip{ShowImageMargin=false,ShowCheckMargin=false};
+            _test=MoreItem("测试消息推送",testPush);_more.Items.Add(_test);
+            _more.Items.Add(MoreItem("重新连接 Outlook",reconnect));
+            _more.Items.Add(MoreItem("重新配对读取设备",rePair));
+            _more.Items.Add(new ToolStripSeparator());_more.Items.Add(MoreItem("查看日志",logFolder));
 
-            AddRow(column,SectionLabel("运行设置"));
-            var runCard=Card();AddRow(runCard,SwitchRow(ControlFeature.AutoStart,"开机自动启动"));Divider(runCard);
-            AddRow(runCard,SwitchRow(ControlFeature.Guard,"守护进程"));AddRow(column,runCard);
-            AddRow(column,TextLabel("开关立即生效。关闭窗口后程序继续在托盘运行。",9,false,_palette.Secondary));
-
-            var footer=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1,Margin=new Padding(0,10,0,0)};
+            var footer=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=1,Margin=new Padding(0,5,0,0)};
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var left=ActionBar();left.Controls.Add(ActionButton("高级设置",settings));left.Controls.Add(ActionButton("查看日志",logFolder));footer.Controls.Add(left,0,0);
-            var right=ActionBar();_update=ActionButton("检查更新",checkUpdates,true);right.Controls.Add(_update);footer.Controls.Add(right,1,0);
+            var left=ActionBar();_connection=ActionButton("连接信息",connectInfo);left.Controls.Add(_connection);
+            Button moreButton=null;moreButton=ActionButton("更多",()=>_more.Show(moreButton,new Point(0,moreButton.Height)));left.Controls.Add(moreButton);
+            footer.Controls.Add(left,0,0);
+            var right=ActionBar();right.Controls.Add(ActionButton("高级设置",settings));_update=ActionButton("检查更新",checkUpdates,true);right.Controls.Add(_update);footer.Controls.Add(right,1,0);
             root.Controls.Add(footer,0,2);
             _timer=new Timer{Interval=750};_timer.Tick+=(s,e)=>{if(Visible&&!_handling)RefreshState();};_timer.Start();
-            Shown+=(s,e)=>{ClampToScreen();RefreshState();};
+            Shown+=(s,e)=>{
+                root.PerformLayout();column.PerformLayout();
+                int extra=Math.Max(0,column.Height-scroller.ClientSize.Height);
+                var area=Screen.FromControl(this).WorkingArea;
+                if(extra>0)Height+=Math.Min(extra+4,Math.Max(0,area.Height-Height-30));
+                ClampToScreen();RefreshState();
+            };
             RefreshState();
         }
         private void ClampToScreen()
@@ -148,8 +160,6 @@ namespace OutlookPush.UI
             if(!_fonts.TryGetValue(key,out var font)){font=new Font(Font.FontFamily,size,bold?FontStyle.Bold:FontStyle.Regular);_fonts.Add(key,font);}
             return font;
         }
-        private Label SectionLabel(string text)
-        {var l=TextLabel(text,10,true,_palette.Secondary);l.Margin=new Padding(4,10,0,4);return l;}
         private static void AddRow(TableLayoutPanel parent,Control child)
         {
             int row=parent.RowCount;parent.RowCount=row+1;parent.RowStyles.Add(new RowStyle(SizeType.AutoSize));parent.Controls.Add(child,0,row);
@@ -157,14 +167,14 @@ namespace OutlookPush.UI
         private TableLayoutPanel Card()
         {
             var p=new TableLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,
-                Padding=new Padding(12,7,12,7),Margin=new Padding(0,0,0,3),BackColor=_palette.Surface,ForeColor=_palette.Text};
+                Padding=new Padding(10,4,10,4),Margin=new Padding(0,0,0,6),BackColor=_palette.Surface,ForeColor=_palette.Text};
             p.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return p;
         }
         private void Divider(TableLayoutPanel card)
         {AddRow(card,new Panel{BackColor=_palette.Border,Height=1,Dock=DockStyle.Top,Margin=new Padding(0,0,0,0)});}
         private TableLayoutPanel SwitchRow(ControlFeature feature,string title)
         {
-            var row=new TableLayoutPanel{ColumnCount=2,RowCount=2,Height=51,Dock=DockStyle.Top,Margin=new Padding(0,2,0,2),BackColor=_palette.Surface};
+            var row=new TableLayoutPanel{ColumnCount=2,RowCount=2,Height=ControlCenterState.RowHeight,Dock=DockStyle.Top,Margin=new Padding(0,1,0,1),BackColor=_palette.Surface};
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             row.RowStyles.Add(new RowStyle(SizeType.Percent,50));row.RowStyles.Add(new RowStyle(SizeType.Percent,50));
             var caption=TextLabel(title,10,true,_palette.Text);caption.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
@@ -184,21 +194,27 @@ namespace OutlookPush.UI
                 BackColor=primary?_palette.Accent:_palette.ButtonBackground,ForeColor=primary?_palette.OnKnob:_palette.Text,UseVisualStyleBackColor=false};
             b.FlatAppearance.BorderColor=primary?_palette.Accent:_palette.Border;b.Click+=(s,e)=>{if(_handling)return;_handling=true;try{action?.Invoke();}finally{_handling=false;if(!IsDisposed)RefreshState();}};return b;
         }
+        private ToolStripMenuItem MoreItem(string title,Action action)
+        {
+            var item=new ToolStripMenuItem(title);item.Click+=(s,e)=>{
+                if(_handling)return;_handling=true;try{action?.Invoke();}finally{_handling=false;if(!IsDisposed)RefreshState();}
+            };return item;
+        }
         internal void RefreshState()
         {
             if(IsDisposed||_handling)return;
             var s=_getState();
             if(s==null)return;
             _outlookStatus.Text="Outlook · "+(s.OutlookStatus??"未连接");_outlookStatus.ForeColor=s.OutlookConnected?_palette.Positive:_palette.Secondary;
-            _lastMail.Text="最后收到邮件："+(s.LastMail??"—");
+            _lastMail.Text="最后收信："+(s.LastMail??"—");
             foreach(var pair in _switches){var feature=s.Get(pair.Key);pair.Value.Checked=feature.Checked;pair.Value.Enabled=feature.Enabled;
                 pair.Value.AccessibleDescription=feature.Hint;_hints[pair.Key].Text=feature.Hint;}
-            _connection.Enabled=s.ListenerRunning;_rePair.Enabled=true;_test.Enabled=s.PushEnabled&&s.HasToken;
+            _connection.Enabled=s.ListenerRunning;_test.Enabled=s.PushEnabled&&s.HasToken;
             _update.Enabled=!s.CheckingUpdates;_update.Text=s.CheckingUpdates?"检查中…":"检查更新";
         }
         protected override void Dispose(bool disposing)
         {
-            if(disposing){if(_timer!=null){_timer.Stop();_timer.Dispose();}}
+            if(disposing){if(_timer!=null){_timer.Stop();_timer.Dispose();}_more?.Dispose();}
             base.Dispose(disposing);
             if(disposing){_brandImage?.Dispose();_brandImage=null;foreach(var font in _fonts.Values)font.Dispose();_fonts.Clear();}
         }

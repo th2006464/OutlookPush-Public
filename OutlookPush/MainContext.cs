@@ -113,37 +113,39 @@ namespace OutlookPush
 
             _menu.Items.Add(MenuItem("打开控制中心", (s, e) => OpenControlCenter()));
             _menu.Items.Add(MenuItem("高级设置", (s, e) => OpenSettings()));
+            var shortcuts=new ToolStripMenuItem("快捷操作");
+            _menu.Items.Add(shortcuts);
             _mPushEnabled = MenuItem("启用消息推送", (s, e) => TogglePushNotifications());
             _mPushEnabled.CheckOnClick = false;
-            _menu.Items.Add(_mPushEnabled);
+            shortcuts.DropDownItems.Add(_mPushEnabled);
             _mTestPush = MenuItem("测试 PushPlus", (s, e) => TestPush());
-            _menu.Items.Add(_mTestPush);
-            _menu.Items.Add(MenuItem("重新连接 Outlook", (s, e) =>
+            shortcuts.DropDownItems.Add(_mTestPush);
+            shortcuts.DropDownItems.Add(MenuItem("重新连接 Outlook", (s, e) =>
             {
                 LogService.Info("用户手动请求重新连接 Outlook");
                 _monitor.Reconnect();
             }));
-            _menu.Items.Add(MenuItem("查看日志", (s, e) => OpenLogFolder()));
+            shortcuts.DropDownItems.Add(MenuItem("查看日志", (s, e) => OpenLogFolder()));
             _mMailApi = MenuItem("邮件只读接口", (s,e) => ToggleMailApi());
             _mMailApi.CheckOnClick = false;
-            _menu.Items.Add(_mMailApi);
+            shortcuts.DropDownItems.Add(_mMailApi);
             _mMailReply = MenuItem("远程邮件发送 / 回复",(s,e)=>ToggleMailReply());
             _mMailReply.CheckOnClick = false;
-            _menu.Items.Add(_mMailReply);
+            shortcuts.DropDownItems.Add(_mMailReply);
             _mRemotePush = MenuItem("远程消息推送管理",(s,e)=>ToggleRemotePush());
             _mRemotePush.CheckOnClick=false;
-            _menu.Items.Add(_mRemotePush);
-            _menu.Items.Add(MenuItem("查看邮件接口连接信息", (s,e) => ShowMailApiInfo()));
-            _menu.Items.Add(MenuItem("重新配对读取设备", (s,e) => RePairMailApi()));
+            shortcuts.DropDownItems.Add(_mRemotePush);
+            shortcuts.DropDownItems.Add(MenuItem("查看邮件接口连接信息", (s,e) => ShowMailApiInfo()));
+            shortcuts.DropDownItems.Add(MenuItem("重新配对读取设备", (s,e) => RePairMailApi()));
             _mCheckUpdates = MenuItem("检查更新", async (s,e)=> await CheckUpdatesAsync());
             _menu.Items.Add(_mCheckUpdates);
 
 
-            _menu.Items.Add(new ToolStripSeparator());
+            shortcuts.DropDownItems.Add(new ToolStripSeparator());
 
             _mAutoStart = new ToolStripMenuItem("开机自动启动") { CheckOnClick = false };
             _mAutoStart.Click += OnAutoStartClick;
-            _menu.Items.Add(_mAutoStart);
+            shortcuts.DropDownItems.Add(_mAutoStart);
 
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(MenuItem("退出", (s, e) => ExitApplication()));
@@ -498,8 +500,7 @@ namespace OutlookPush
                     _monitor,
                     () => _dedupe.LastMailTime,
                     ApplyConfig,
-                    TestPush,
-                    async ()=>await CheckUpdatesAsync());
+                    TestPush);
 
                 var form=_settingsForm;
                 try {if(_controlCenter!=null&&_controlCenter.Visible)form.ShowDialog(_controlCenter);else form.ShowDialog();}

@@ -21,10 +21,8 @@ namespace OutlookPush.UI
         private readonly Func<DateTime> _lastMailTimeProvider;
         private readonly Action<AppConfig> _onSaved;
         private readonly Action _onTestPush;
-        private readonly Action _onCheckUpdates;
 
         // PushPlus
-        private CheckBox _chkPushEnabled;
         private TextBox _txtToken;
         private CheckBox _chkShowToken;
         private Button _btnTest;
@@ -45,7 +43,6 @@ namespace OutlookPush.UI
 
         // 程序
         private CheckBox _chkAutoStart;
-        private CheckBox _chkStartMinimized;
         private CheckBox _chkGuard;
         private CheckBox _chkSaveLog;
         private NumericUpDown _numLogDays;
@@ -53,14 +50,13 @@ namespace OutlookPush.UI
         private readonly Timer _refreshTimer;
 
         public SettingsForm(AppConfig config, OutlookMonitor monitor,
-            Func<DateTime> lastMailTimeProvider, Action<AppConfig> onSaved, Action onTestPush, Action onCheckUpdates)
+            Func<DateTime> lastMailTimeProvider, Action<AppConfig> onSaved, Action onTestPush)
         {
             _config = config ?? AppConfig.CreateDefault();
             _monitor = monitor;
             _lastMailTimeProvider = lastMailTimeProvider;
             _onSaved = onSaved;
             _onTestPush = onTestPush;
-            _onCheckUpdates = onCheckUpdates;
 
             Text = "Outlook Push · 高级设置 v" + AppInfo.Version;
             StartPosition = FormStartPosition.CenterScreen;
@@ -137,16 +133,6 @@ namespace OutlookPush.UI
             btnOpenDir.Click += (s, e) => OpenFolder(ConfigManager.AppDataDir);
             left.Controls.Add(btnOpenDir);
 
-            var updateButton = FooterButton("检查更新 / 升级", 132, 10);
-            updateButton.Click += (s, e) => { if (_onCheckUpdates != null) _onCheckUpdates(); };
-            left.Controls.Add(updateButton);
-
-            var currentVersion = new Label
-            {
-                Text = "v" + AppInfo.Version, AutoSize = true, Margin = new Padding(2, 7, 0, 0)
-            };
-            left.Controls.Add(currentVersion);
-
             var right = new FlowLayoutPanel
             {
                 AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -187,15 +173,7 @@ namespace OutlookPush.UI
         {
             var page = new TabPage("PushPlus") { AutoScroll = true };
             int y = 14;
-            _chkPushEnabled = new CheckBox
-            {
-                Text = "启用消息推送", Location = new Point(12, y), AutoSize = true
-            };
-            _chkPushEnabled.CheckedChanged += (s, e) => RefreshPushControls();
-            page.Controls.Add(_chkPushEnabled);
-            int hintX = ValueX("启用消息推送") + 20;
-            page.Controls.Add(Hint("关闭后仍可读取或回复邮件", hintX, y + 3));
-
+            page.Controls.Add(Hint("消息推送开关在控制中心，可随时开启或暂停。",12,y));
             y += 34;
             int vx = ValueX("Token：");
 
@@ -353,10 +331,6 @@ namespace OutlookPush.UI
             page.Controls.Add(_chkAutoStart);
 
             y += 28;
-            _chkStartMinimized = new CheckBox { Text = "启动后最小化到系统托盘", Location = new Point(12, y), AutoSize = true };
-            page.Controls.Add(_chkStartMinimized);
-
-            y += 28;
             _chkGuard = new CheckBox
             {
                 Text = "启用守护进程（崩溃后自动重启/拉起）",
@@ -404,7 +378,6 @@ namespace OutlookPush.UI
 
         private void LoadFromConfig()
         {
-            _chkPushEnabled.Checked = _config.PushEnabled;
             RefreshPushControls();
             _txtToken.Text = _config.PushPlusToken;
             _chkSender.Checked = _config.ShowSender;
@@ -419,7 +392,6 @@ namespace OutlookPush.UI
             _numReconnect.Value = Clamp(_config.ReconnectSeconds, 10, 600);
 
             _chkAutoStart.Checked = _config.AutoStart;
-            _chkStartMinimized.Checked = _config.StartMinimized;
             _chkGuard.Checked = _config.GuardEnabled;
             _chkSaveLog.Checked = _config.SaveLog;
             _numLogDays.Value = Clamp(_config.LogRetentionDays, 1, 90);
@@ -427,7 +399,6 @@ namespace OutlookPush.UI
 
         private void SaveToConfig()
         {
-            _config.PushEnabled = _chkPushEnabled.Checked;
             _config.PushPlusToken = _txtToken.Text.Trim();
             _config.ShowSender = _chkSender.Checked;
             _config.ShowTo = _chkTo.Checked;
@@ -441,7 +412,6 @@ namespace OutlookPush.UI
             _config.ReconnectSeconds = (int)_numReconnect.Value;
 
             _config.AutoStart = _chkAutoStart.Checked;
-            _config.StartMinimized = _chkStartMinimized.Checked;
             _config.GuardEnabled = _chkGuard.Checked;
             _config.SaveLog = _chkSaveLog.Checked;
             _config.LogRetentionDays = (int)_numLogDays.Value;
@@ -455,7 +425,6 @@ namespace OutlookPush.UI
         {
             if (IsDisposed) return;
             _config.PushEnabled = enabled;
-            _chkPushEnabled.Checked = enabled;
             RefreshPushControls();
         }
 
@@ -480,7 +449,7 @@ namespace OutlookPush.UI
         private void RefreshPushControls()
         {
             if (_btnTest != null)
-                _btnTest.Enabled = _chkPushEnabled.Checked;
+                _btnTest.Enabled = _config.PushEnabled;
         }
 
         public void RefreshOutlookStatus()
@@ -560,8 +529,12 @@ namespace OutlookPush.UI
                 return;
             }
 
-            // 测试用当前界面上的最新值，不要求先保存
-            _config.PushPlusToken = _txtToken.Text.Trim();
+            // Test the active saved configuration, not an unsaved draft token.
+            if(!string.Equals(_txtToken.Text.Trim(),_config.PushPlusToken??"",StringComparison.Ordinal))
+            {
+                MessageBox.Show(this,"请先保存新 Token，再测试推送。","Outlook Push",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                return;
+            }
 
             _btnTest.Enabled = false;
             _btnTest.Text = "发送中…";
