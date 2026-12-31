@@ -152,3 +152,5 @@ python3 tools/learning_reader.py --host "$HOST" --server-pin "$PIN" --folder sen
 台账默认位于配对证书目录 learning-index.json，仅保存设备/文件夹/EntryID 的 SHA-256 键、修改时间与正文哈希，不保存原始 ID、正文或主题；只留本机、文件0600、原子写入。没有台账的历史邮件不被假定为已经逐封学习。无定时任务，按用户授权执行。不同邮件页之间新到信不会改变已建立索引快照；Outlook 自身同步/修改仍可能影响快照建立的瞬间，因此以生成的去重记录为准，下一轮重新建立索引进行复盘。
 
 技术依据：微软官方 [Table.GetArray](https://learn.microsoft.com/en-us/office/vba/api/outlook.table.getarray) 和 [Table 轻量批量枚举](https://learn.microsoft.com/en-us/office/vba/outlook/how-to/search-and-filter/use-the-table-object-to-performantly-enumerate-filtered-items-in-a-folder)。不使用第三方邮箱协议、也不模拟登录。
+
+性能、适用边界与 AI 学习原则见 [性能与 AI 学习指南](AI-LEARNING-BENCHMARK.md)。
