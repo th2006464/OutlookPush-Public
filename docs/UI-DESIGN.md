@@ -1,6 +1,6 @@
 # OutlookPush 控制中心 UI 设计
 
-遵循 FoxTang Apple 视觉和 OpenUI 组件/状态契约规范，采用 Windows 原生 WinForms，不嵌入浏览器、Electron 或 WebView。
+遵循 Apple 视觉及 OpenUI 组件/状态契约规范，采用 Windows 原生 WinForms，不嵌入浏览器、Electron 或 WebView。
 
 ## 信息分组
 

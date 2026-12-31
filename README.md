@@ -2,7 +2,7 @@
 
 Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushPlus 手机通知和可选的本地网络 AI 邮件查询及受控回复。
 
-**当前版本：v1.0.20 · 通用公开版**。基于成熟的 OutlookPush v1.0.14 功能整理，公开版具有独立配置、版本历史及签名更新信任根，不内置任何使用者的 Token、网络地址、配对证书或账号。
+**当前版本：v1.0.22 · 通用公开版**。基于成熟的 OutlookPush v1.0.14 功能整理，公开版具有独立配置、版本历史及签名更新信任根，不内置任何使用者的 Token、网络地址、配对证书或账号。
 
 [下载最新正式版](https://github.com/th2006464/OutlookPush-Public/releases/latest) · [AI 邮件接口接入指南](docs/AI-INTEGRATION.md) · [技术设计](docs/ARCHITECTURE.md) · [版本记录](CHANGELOG.md)
 
@@ -13,9 +13,9 @@ Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushP
 
 ## 快速使用
 1. 下载 Release 中的 OutlookPush.exe 与 SHA256SUMS；在 PowerShell 用 Get-FileHash .\OutlookPush.exe -Algorithm SHA256 核对。
-2. 打开经典版 Outlook，运行 EXE，双击托盘图标进入设置。
+2. 打开经典版 Outlook，运行 EXE，双击托盘图标打开控制中心；详细配置从「高级设置」进入。
 3. 如需消息推送，登录 [PushPlus](https://www.pushplus.plus)，填写自己的 Token，选择通知内容并测试推送。
-4. 按需勾选消息推送、开机启动、守护进程。只需要通知时保持邮件接口及远程回复关闭。
+4. 按需开启消息推送、开机启动、守护进程，常用开关即时生效。只需要通知时保持邮件接口及远程回复关闭。
 5. 如需让 AI 辅助处理邮件，右键托盘开启「邮件只读接口」。首次自动生成配对信息，复制给自己的 AI；AI 发起配对后，本机点击允许，即保存设备 IP 和公开证书指纹。无需手工创建 JSON。读取、回复和远程推送管理权限彼此独立，默认均关闭。详见 [AI 接入指南](docs/AI-INTEGRATION.md)。
 
 ## 核心功能
