@@ -62,9 +62,10 @@ namespace OutlookPush.UI
             _onTestPush = onTestPush;
             _onCheckUpdates = onCheckUpdates;
 
-            Text = "Outlook Push 设置 v" + AppInfo.Version;
+            Text = "Outlook Push · 高级设置 v" + AppInfo.Version;
             StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MinimumSize = new Size(500, 360);
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
@@ -79,6 +80,7 @@ namespace OutlookPush.UI
             catch { }
 
             BuildUi();
+            ApplyVisualStyle(this,ControlCenterPalette.Create());
             LoadFromConfig();
             RefreshOutlookStatus();
 
@@ -86,6 +88,11 @@ namespace OutlookPush.UI
             _refreshTimer.Interval = 2000;
             _refreshTimer.Tick += (s, e) => RefreshOutlookStatus();
             _refreshTimer.Start();
+            Shown+=(s,e)=>{
+                var area=Screen.FromControl(this).WorkingArea;
+                var fit=new Size(Math.Min(Width,Math.Max(350,area.Width-30)),Math.Min(Height,Math.Max(350,area.Height-30)));
+                if(Size!=fit){MinimumSize=new Size(Math.Min(MinimumSize.Width,fit.Width),Math.Min(MinimumSize.Height,fit.Height));Size=fit;}
+            };
         }
 
         private void BuildUi()
@@ -121,7 +128,7 @@ namespace OutlookPush.UI
             var left = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                WrapContents = false, FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true, FlowDirection = FlowDirection.LeftToRight,
                 Margin = Padding.Empty, Padding = Padding.Empty
             };
             footer.Controls.Add(left, 0, 0);
@@ -452,6 +459,24 @@ namespace OutlookPush.UI
             RefreshPushControls();
         }
 
+        public void UpdateAutoStart(bool enabled)
+        {if(!IsDisposed){_config.AutoStart=enabled;_chkAutoStart.Checked=enabled;}}
+        public void UpdateGuardEnabled(bool enabled)
+        {if(!IsDisposed){_config.GuardEnabled=enabled;_chkGuard.Checked=enabled;}}
+
+        private static void ApplyVisualStyle(Control root,ControlCenterPalette palette)
+        {
+            bool subtle=root is Label&&root.ForeColor==Color.FromArgb(0x60,0x60,0x60);
+            root.ForeColor=palette.Text;
+            if(root is Form||root is TableLayoutPanel||root is FlowLayoutPanel)root.BackColor=palette.Background;
+            if(root is TabPage){root.BackColor=palette.Surface;((TabPage)root).UseVisualStyleBackColor=false;}
+            if(subtle)root.ForeColor=palette.Secondary;
+            if(root is TextBox||root is NumericUpDown){root.BackColor=palette.Surface;root.ForeColor=palette.Text;}
+            if(root is Button b){b.FlatStyle=FlatStyle.Flat;b.UseVisualStyleBackColor=false;
+                bool primary=b.Text=="保存";b.BackColor=primary?palette.Accent:palette.ButtonBackground;
+                b.ForeColor=primary?palette.OnKnob:palette.Text;b.FlatAppearance.BorderColor=primary?palette.Accent:palette.Border;}
+            foreach(Control child in root.Controls)ApplyVisualStyle(child,palette);
+        }
         private void RefreshPushControls()
         {
             if (_btnTest != null)

@@ -32,7 +32,7 @@ class Program
   Assert(MailApiContract.TryParse("GET","/v1/mail-body?folder=sent&entryId=ABC123&limit=12000",out req)&&req.Kind=="entry"&&req.EntryId=="ABC123","targeted body");
   Reject("GET","/v1/mail-body?folder=deleted&entryId=ABC123");Reject("GET","/v1/mail-body?folder=inbox&entryId=ABC123&offset=5");
   Reject("GET","/v1/mail-body?folder=inbox&entryId=ABC123&limit=12001");
-  LearningReadTests.Run();
+  LearningReadTests.Run(); ControlCenterTests.Run();
   Assert(MailApiContract.Clip("abcdef",3)=="abc","clip");
   Assert(MailApiContract.Match("OA Request","oa"),"search case-insensitive");
   Console.WriteLine("Mail API contract checks passed"); PairingTests.Run(); TransportTests.Run(); ReplyTests.Run(); ComposeTests.Run(); UpdateTests.Run(); ReplyFormattingTests.Run(); RecipientTests.Run(); AttachmentPolicyTests.Run(); SignedUpdateTests.Run(); MissingImageTests.Run(); PushSettingsTests.Run(); ServerCertificateTests.Run();

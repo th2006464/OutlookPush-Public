@@ -47,6 +47,7 @@ namespace OutlookPush
         private UpgradeLease _upgradeLease;
 
         private SettingsForm _settingsForm;
+        private ControlCenterForm _controlCenter;
         private bool _primingBaseline;
         private bool _needBaseline;
 
@@ -95,7 +96,7 @@ namespace OutlookPush
             catch { _tray.Icon = SystemIcons.Application; }
             _tray.Text = "Outlook Push v" + AppInfo.Version;
             _tray.Visible = true;
-            _tray.DoubleClick += (s, e) => OpenSettings();
+            _tray.DoubleClick += (s, e) => OpenControlCenter();
             _tray.BalloonTipTitle = "Outlook Push v" + AppInfo.Version;
 
             _menu = new ContextMenuStrip { ShowCheckMargin = true, ShowImageMargin = false };
@@ -110,7 +111,8 @@ namespace OutlookPush
             _menu.Items.Add(_mStatusOutlook);
             _menu.Items.Add(_mStatusPush);
 
-            _menu.Items.Add(MenuItem("打开设置", (s, e) => OpenSettings()));
+            _menu.Items.Add(MenuItem("打开控制中心", (s, e) => OpenControlCenter()));
+            _menu.Items.Add(MenuItem("高级设置", (s, e) => OpenSettings()));
             _mPushEnabled = MenuItem("启用消息推送", (s, e) => TogglePushNotifications());
             _mPushEnabled.CheckOnClick = false;
             _menu.Items.Add(_mPushEnabled);
@@ -375,47 +377,102 @@ namespace OutlookPush
             }
         }
 
+        private ControlCenterState GetControlCenterState()
+        {
+            var last=_monitor.LastMailTime>_dedupe.LastMailTime?_monitor.LastMailTime:_dedupe.LastMailTime;
+            return new ControlCenterState{
+                OutlookStatus=DescribeState(_monitor.State),OutlookConnected=_monitor.State==MonitorState.Connected,
+                LastMail=last==DateTime.MinValue?"—":last.ToString("yyyy-MM-dd HH:mm:ss"),
+                PushEnabled=_config.PushEnabled,HasToken=_config.HasToken,
+                ListenerRunning=_mailApi!=null,Paired=_mailApi!=null&&_mailApi.IsPaired,
+                ReplyEnabled=_mailApi!=null&&_mailApi.ReplyEnabled,RemotePushEnabled=_mailApi!=null&&_mailApi.PushManagementEnabled,
+                AutoStart=_config.AutoStart,GuardEnabled=_config.GuardEnabled,CheckingUpdates=_checkingUpdates};
+        }
+
+        private void OpenControlCenter()
+        {
+            try
+            {
+                if(_settingsForm!=null&&_settingsForm.Visible){_settingsForm.Activate();return;}
+                if(_controlCenter!=null&&!_controlCenter.IsDisposed)
+                {
+                    _controlCenter.WindowState=FormWindowState.Normal;_controlCenter.RefreshState();
+                    _controlCenter.BringToFront();_controlCenter.Activate();return;
+                }
+                _controlCenter=new ControlCenterForm(GetControlCenterState,ToggleControlFeature,
+                    ShowMailApiInfo,RePairMailApi,()=>_monitor.Reconnect(),TestPush,OpenSettings,
+                    async()=>await CheckUpdatesAsync(),OpenLogFolder);
+                _controlCenter.FormClosed+=(s,e)=>_controlCenter=null;
+                _controlCenter.Show();_controlCenter.Activate();
+            }
+            catch(Exception ex){LogService.Error("打开控制中心失败。",ex);MessageBox.Show("无法打开控制中心，可通过托盘高级设置继续操作。","Outlook Push");}
+        }
+
+        private void ToggleControlFeature(ControlFeature feature)
+        {
+            // The panel reuses exactly the same local event handlers and permissions
+            // as the tray menu. Never set authorization flags directly in the UI.
+            switch(feature)
+            {
+                case ControlFeature.Push:TogglePushNotifications();break;
+                case ControlFeature.Read:ToggleMailApi();break;
+                case ControlFeature.Reply:ToggleMailReply();break;
+                case ControlFeature.RemotePush:ToggleRemotePush();break;
+                case ControlFeature.AutoStart:OnAutoStartClick(null,EventArgs.Empty);break;
+                case ControlFeature.Guard:ToggleGuard();break;
+            }
+        }
+
+        private void ToggleGuard()
+        {
+            try
+            {
+                var candidate=_config.Clone();candidate.GuardEnabled=!candidate.GuardEnabled;
+                if(!ConfigManager.TrySavePushState(candidate))
+                {MessageBox.Show("无法保存守护进程开关，未修改当前设置。","Outlook Push");return;}
+                _config=_pushGate.Apply(candidate,DateTime.UtcNow);
+                if(_config.GuardEnabled)Program.EnsureGuardRunning();
+                if(_settingsForm!=null&&_settingsForm.Visible)_settingsForm.UpdateGuardEnabled(_config.GuardEnabled);
+                RefreshMenu();
+            }
+            catch(Exception ex){LogService.Error("切换守护进程失败。",ex);MessageBox.Show("切换守护进程失败，请检查配置目录权限。","Outlook Push");}
+        }
+
         private void OnAutoStartClick(object sender, EventArgs e)
         {
             try
             {
-                bool enable = !_config.AutoStart;
-                if (AutoStartService.SetEnabled(enable))
+                bool previous=_config.AutoStart,enable=!previous;
+                if(!AutoStartService.SetEnabled(enable))
+                {MessageBox.Show("修改开机启动失败，请检查注册表权限。","Outlook Push",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
+                var candidate=_config.Clone();candidate.AutoStart=enable;
+                if(!ConfigManager.TrySavePushState(candidate))
                 {
-                    _config.AutoStart = enable;
-                    ConfigManager.Save(_config);
-                    LogService.Info("开机自动启动已" + (enable ? "开启" : "关闭") + "。");
+                    bool restored=AutoStartService.SetEnabled(previous);
+                    MessageBox.Show(restored?"保存失败，已恢复原开机启动设置。":"保存失败且无法恢复注册表，请检查开机启动设置。","Outlook Push",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    return;
                 }
-                else
-                {
-                    MessageBox.Show("修改开机启动失败，请检查注册表权限。", "Outlook Push",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
+                _config=_pushGate.Apply(candidate,DateTime.UtcNow);
+                if(_settingsForm!=null&&_settingsForm.Visible)_settingsForm.UpdateAutoStart(enable);
+                LogService.Info("开机自动启动已"+(enable?"开启":"关闭")+"。");
                 RefreshMenu();
             }
-            catch (Exception ex)
-            {
-                LogService.Error("切换开机启动失败。", ex);
-            }
+            catch(Exception ex){LogService.Error("切换开机启动失败。",ex);MessageBox.Show("切换开机启动失败。","Outlook Push");}
         }
 
         private void TogglePushNotifications()
         {
             try
             {
-                var updated = _config.Clone();
-                updated.PushEnabled = !updated.PushEnabled;
-                _config = _pushGate.Apply(updated, DateTime.UtcNow);
-                ConfigManager.Save(_config);
-                if (_settingsForm != null && _settingsForm.Visible)
-                    _settingsForm.UpdatePushEnabled(_config.PushEnabled);
-                LogService.Info("消息推送已" + (_config.PushEnabled ? "开启" : "关闭") + "。");
+                AppConfig active;
+                if(!_pushGate.TryApplyPushState(!_config.PushEnabled,DateTime.UtcNow,ConfigManager.TrySavePushState,out active))
+                {MessageBox.Show("无法保存消息推送设置，未修改当前状态。","Outlook Push",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
+                _config=active;
+                if(_settingsForm!=null&&_settingsForm.Visible)_settingsForm.UpdatePushEnabled(_config.PushEnabled);
+                LogService.Info("消息推送已"+(_config.PushEnabled?"开启":"关闭")+"。");
                 RefreshMenu();
             }
-            catch (Exception ex)
-            {
-                LogService.Error("切换消息推送失败。", ex);
-            }
+            catch(Exception ex){LogService.Error("切换消息推送失败。",ex);MessageBox.Show("切换消息推送失败。","Outlook Push");}
         }
 
         private void OpenSettings()
@@ -444,9 +501,10 @@ namespace OutlookPush
                     TestPush,
                     async ()=>await CheckUpdatesAsync());
 
-                _settingsForm.FormClosed += (s, e) => { _settingsForm = null; };
-                _settingsForm.Show();
-                _settingsForm.Activate();
+                var form=_settingsForm;
+                try {if(_controlCenter!=null&&_controlCenter.Visible)form.ShowDialog(_controlCenter);else form.ShowDialog();}
+                finally { form.Dispose(); if(ReferenceEquals(_settingsForm,form))_settingsForm=null; }
+                if(_controlCenter!=null&&!_controlCenter.IsDisposed)_controlCenter.RefreshState();
             }
             catch (Exception ex)
             {
@@ -868,6 +926,8 @@ namespace OutlookPush
                 }
             }
             catch { }
+
+            try { if(_controlCenter!=null){_controlCenter.Close();_controlCenter=null;} }catch{}
 
             try
             {
