@@ -120,7 +120,7 @@ namespace OutlookPush
             _mMailApi = MenuItem("邮件只读接口", (s,e) => ToggleMailApi());
             _mMailApi.CheckOnClick = false;
             _menu.Items.Add(_mMailApi);
-            _mMailReply = MenuItem("远程邮件回复",(s,e)=>ToggleMailReply());
+            _mMailReply = MenuItem("远程邮件发送 / 回复",(s,e)=>ToggleMailReply());
             _mMailReply.CheckOnClick = false;
             _menu.Items.Add(_mMailReply);
             _menu.Items.Add(MenuItem("查看邮件接口连接信息", (s,e) => ShowMailApiInfo()));
@@ -625,7 +625,7 @@ namespace OutlookPush
                     System.Net.IPAddress.Parse(pairing.BindAddress), pairing.Port,
                     System.Net.IPAddress.Parse(pairing.ReaderAddress), pairing.ReaderCertificateSha256,
                     cert, SynchronizationContext.Current, _monitor.QueryReadOnly,
-                    new MailApi.MailReplyService(Path.Combine(ConfigManager.AppDataDir,"reply-attempts"),_monitor.InspectReply,_monitor.SubmitReply));
+                    new MailApi.MailReplyService(Path.Combine(ConfigManager.AppDataDir,"reply-attempts"),_monitor.InspectReply,_monitor.SubmitReply,_monitor.InspectCompose,_monitor.SubmitCompose));
                 cert=null; // the listener now owns this handle
                 if (SynchronizationContext.Current == null)
                     throw new InvalidOperationException("Outlook UI context unavailable");
@@ -650,7 +650,7 @@ namespace OutlookPush
         {
             if(_mailApi==null)
             {
-                MessageBox.Show("请先开启邮件只读接口。","远程邮件回复");
+                MessageBox.Show("请先开启邮件只读接口。","远程邮件发送 / 回复");
                 return;
             }
             if(_mailApi.ReplyEnabled)
@@ -659,7 +659,7 @@ namespace OutlookPush
                 RefreshMailMenu();
                 return;
             }
-            if(MessageBox.Show("允许已配对设备通过 Outlook 回复默认收件箱内的原邮件？默认回复全部，须逐封由配对客户端展示实际发件账号、收件人、抄送和草稿并取得你的确认。默认回复正文与可核实的签名文字，不引用原邮件图片或附件；可明确选择原生引用。无法任意新建邮件、增加收件人或发送新附件。此权限在关闭接口或退出程序时失效。","远程邮件回复授权",
+            if(MessageBox.Show("允许已配对设备通过 Outlook 新建邮件或回复默认收件箱内的原邮件？默认回复全部，须逐封由配对客户端展示实际发件账号、收件人、抄送和草稿并取得你的确认。默认回复正文与可核实的签名文字，不引用原邮件图片或附件；可明确选择原生引用。新邮件须确认完整发件账号、收件人、抄送、主题及正文；不允许密送、添加附件或在确认后更改收件人。此权限在关闭接口或退出程序时失效。","远程邮件发送 / 回复授权",
                 MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
             _mailApi.SetReplyEnabled(true);
             RefreshMailMenu();
@@ -674,7 +674,7 @@ namespace OutlookPush
             var pairing = _activePairing;
             string text = "地址: https://" + pairing.BindAddress + ":" + pairing.Port +
                 "\r\n读取设备: " + pairing.ReaderAddress + "\r\n服务器证书 SHA256 指纹: " + _mailApi.ServerPin +
-                "\r\n远程回复: " + (_mailApi.ReplyEnabled ? "已开启" : "关闭");
+                "\r\n远程发送 / 回复: " + (_mailApi.ReplyEnabled ? "已开启" : "关闭");
             using (var form = new Form { Text = "邮件接口连接信息", Width=620,Height=220,StartPosition=FormStartPosition.CenterScreen,ShowInTaskbar=false })
             {
                 var box = new TextBox { Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,Text=text,ScrollBars=ScrollBars.Vertical };

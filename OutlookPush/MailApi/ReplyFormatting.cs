@@ -187,6 +187,14 @@ namespace OutlookPush.MailApi
         {return Normalize(text)+(string.IsNullOrWhiteSpace(signature)?"":"\n\n"+Normalize(signature));}
         internal static string CompareVisible(string text)
         {return Regex.Replace(Normalize(text).Replace('\u00a0',' '),@"\s+"," ",RegexOptions.CultureInvariant).Trim();}
+        internal static bool ComposeBodyMatches(string actual,FormattedReply rendered)
+        {
+            // Outlook HTML-to-text can convert non-breaking spaces, tabs and
+            // paragraphs. Normalize only that path; plain text remains strict.
+            return rendered.HasBold
+                ? CompareVisible(actual)==CompareVisible(rendered.VisibleText)
+                : Normalize(actual).TrimEnd('\n')==rendered.VisibleText.TrimEnd('\n');
+        }
         public static bool? HasSupportSignature(string quoted)
         {
             string prefix=SignaturePrefix(quoted);

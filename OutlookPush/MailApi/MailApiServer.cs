@@ -132,9 +132,9 @@ namespace OutlookPush.MailApi
                 string name=header.Substring(0,i),value=header.Substring(i+1).Trim();
                 if(headers.ContainsKey(name))return;headers[name]=value;
             }
-            if(first[0]=="POST"&&(first[1]=="/v1/reply/prepare"||first[1]=="/v1/reply/send"))
+            if(first[0]=="POST"&&(first[1]=="/v1/reply/prepare"||first[1]=="/v1/reply/send"||first[1]=="/v1/compose/prepare"||first[1]=="/v1/compose/send"))
             {
-                ServeReply(ssl,first[1].Substring("/v1/reply/".Length),headers);
+                ServeReply(ssl,first[1].StartsWith("/v1/compose/",StringComparison.Ordinal)?"compose_"+first[1].Substring("/v1/compose/".Length):first[1].Substring("/v1/reply/".Length),headers);
                 return;
             }
             string length;
@@ -160,6 +160,7 @@ namespace OutlookPush.MailApi
             if(req.IsHealth&&response.Ok)
             {
                 response.ReplyEnabled=ReplyEnabled;
+                response.ComposeAvailable=_reply!=null&&_reply.ComposeAvailable;
                 if(_reply!=null){response.ReplyModes=new[]{"all","single"};response.ReplyQuoteModes=new[]{"signature_only","native"};response.DefaultQuoteMode="signature_only";response.ReplyFormatting="safe_bold";response.ReplyAttachmentPolicy="omit_regular";response.ReplyMissingImagePolicy="omit_unresolved";}
             }
             if(!_stopped)Reply(ssl,response.Ok?200:503,response);
@@ -192,7 +193,7 @@ namespace OutlookPush.MailApi
                 },null);
                 // If Outlook has begun Send at timeout its outcome cannot be
                 // inferred; the durable marker prohibits re-submission.
-                if(!tcs.Task.Wait(25000))tcs.TrySetResult(MailQueryResult.Fail(action=="send"?"send_outcome_unknown":"reply_timeout"));
+                if(!tcs.Task.Wait(25000))tcs.TrySetResult(MailQueryResult.Fail((action=="send"||action=="compose_send")?"send_outcome_unknown":"reply_timeout"));
                 response=tcs.Task.Result;
             }
             if(!_stopped)Reply(ssl,response.Ok?200:response.Error=="reply_disabled"?403:409,response);

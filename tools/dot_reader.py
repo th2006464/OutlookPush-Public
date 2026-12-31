@@ -39,6 +39,11 @@ def main():
     mode.add_argument("--health",action="store_true")
     mode.add_argument("--prepare-reply",metavar="INBOX_ENTRY_ID")
     mode.add_argument("--send-reply",metavar="DRAFT_ID")
+    mode.add_argument("--prepare-new",action="store_true")
+    mode.add_argument("--send-new",metavar="DRAFT_ID")
+    p.add_argument("--to",help="Semicolon-separated exact SMTP addresses for new mail")
+    p.add_argument("--cc",help="Semicolon-separated exact SMTP addresses for new mail")
+    p.add_argument("--subject",help="Subject for new mail")
     p.add_argument("--reply-file",help="UTF-8 new reply text; use - to read stdin")
     p.add_argument("--reply-mode",choices=["all","single"],help="v1.0.9+: native ReplyAll by default, or single original Reply-To")
     p.add_argument("--quote-mode",choices=["signature_only","native"],help="Default signature only; native retains original quote when expressly needed")
@@ -50,7 +55,23 @@ def main():
     p.add_argument("--body",action="store_true")
     a=p.parse_args()
     method="GET"; request_body=None; headers={}
-    if a.prepare_reply:
+    if not a.prepare_new and any(x is not None for x in (a.to,a.cc,a.subject)):
+        p.error("Recipient and subject options are only for --prepare-new")
+    if a.prepare_new:
+        if not a.to or not a.subject or a.reply_file is None or a.confirm_approved or a.reply_mode is not None or a.quote_mode is not None:
+            p.error("Use --to, --subject, optional --cc and --reply-file to preview new mail")
+        if a.reply_file=="-":body=sys.stdin.read(12001)
+        else:
+            with open(a.reply_file,encoding="utf-8") as file:body=file.read(12001)
+        if len(body)>12000 or not body.strip():p.error("Text must contain 1-12000 characters")
+        path="/v1/compose/prepare"; method="POST"
+        request_body=urlencode({"to":a.to,"cc":a.cc or "","subject":a.subject,"body":body}).encode("ascii")
+    elif a.send_new:
+        if not a.confirm_approved or a.reply_file is not None or a.reply_mode is not None or a.quote_mode is not None:
+            p.error("Submit only an explicitly approved new-mail preview ID with --confirm-approved")
+        path="/v1/compose/send"; method="POST"
+        request_body=urlencode({"draftId":a.send_new}).encode("ascii")
+    elif a.prepare_reply:
         if a.reply_file is None or a.confirm_approved:p.error("Use --reply-file for a preview only")
         if a.reply_file=="-":
             body=sys.stdin.read(12001)

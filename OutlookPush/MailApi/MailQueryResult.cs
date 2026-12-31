@@ -33,6 +33,7 @@ namespace OutlookPush.MailApi
         [DataMember(Name="from",EmitDefaultValue=false)] public string From {get;set;}
         [DataMember(Name="draftBody",EmitDefaultValue=false)] public string DraftBody {get;set;}
         [DataMember(Name="sendState",EmitDefaultValue=false)] public string SendState {get;set;}
+        [DataMember(Name="composeAvailable",EmitDefaultValue=false)] public bool? ComposeAvailable {get;set;}
         [DataMember(Name="replyEnabled",EmitDefaultValue=false)] public bool? ReplyEnabled {get;set;}
         [DataMember(Name="replyModes",EmitDefaultValue=false)] public string[] ReplyModes {get;set;}
         [DataMember(Name="replyFormatting",EmitDefaultValue=false)] public string ReplyFormatting {get;set;}

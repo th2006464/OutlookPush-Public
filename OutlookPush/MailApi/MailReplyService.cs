@@ -39,7 +39,7 @@ namespace OutlookPush.MailApi
     }
     // Invoked exclusively on the Outlook STA. The paired client must first show
     // the user the returned exact draft and get explicit authorization to send.
-    // Native ReplyAll/Reply only; no arbitrary recipient, file, header, raw HTML, or new-message API.
+    // Native ReplyAll/Reply or composed MailItem; no raw HTML, arbitrary headers, BCC or user-supplied attachments.
     internal sealed class MailReplyService
     {
         private sealed class Draft
@@ -52,10 +52,13 @@ namespace OutlookPush.MailApi
         private readonly string _ledger;
         private readonly Func<string,string,string,ReplyTarget> _lookup;
         private readonly Action<ReplyTarget,string> _send;
+        private readonly Func<string,string,string,ReplyTarget> _composeLookup;
+        private readonly Action<ReplyTarget,string> _composeSend;
+        public bool ComposeAvailable {get{return _composeLookup!=null&&_composeSend!=null;}}
         private volatile bool _enabled;
         public bool Enabled {get{return _enabled;}}
-        public MailReplyService(string ledger,Func<string,string,string,ReplyTarget> lookup,Action<ReplyTarget,string> send)
-        { _ledger=ledger;_lookup=lookup;_send=send; }
+        public MailReplyService(string ledger,Func<string,string,string,ReplyTarget> lookup,Action<ReplyTarget,string> send,Func<string,string,string,ReplyTarget> composeLookup=null,Action<ReplyTarget,string> composeSend=null)
+        { _ledger=ledger;_lookup=lookup;_send=send;_composeLookup=composeLookup;_composeSend=composeSend; }
         public void SetEnabled(bool enabled)
         {
             if(Enabled==enabled)return;
@@ -69,6 +72,37 @@ namespace OutlookPush.MailApi
             if(!TryDecode(form,out values))return MailQueryResult.Fail("invalid_reply_request");
             foreach(var key in _pending.Where(pair=>pair.Value.Expires<=DateTime.UtcNow).Select(pair=>pair.Key).ToList())
                 _pending.Remove(key);
+            if(action=="compose_prepare")
+            {
+                if(!ComposeAvailable)return MailQueryResult.Fail("compose_unavailable");
+                string to,cc,subject,body;
+                if(!values.TryGetValue("cc",out cc))cc="";
+                if(values.Count!=3+(values.ContainsKey("cc")?1:0)||!values.TryGetValue("to",out to)||
+                    !values.TryGetValue("subject",out subject)||!values.TryGetValue("body",out body)||
+                    string.IsNullOrWhiteSpace(subject)||subject.Length>500||subject.Any(char.IsControl)||
+                    string.IsNullOrWhiteSpace(body)||body.Length>12000||body.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t'))
+                    return MailQueryResult.Fail("invalid_compose_request");
+                if(_pending.Count>=20)return MailQueryResult.Fail("too_many_pending_replies");
+                body=ReplyFormatting.Normalize(body);
+                ReplyTarget target;
+                try
+                {
+                    var recipients=ParseComposeRecipients(to,cc);
+                    target=_composeLookup(recipients.To,recipients.Cc,subject);
+                    if(target==null||target.Mode!="compose"||target.Subject!=subject||string.IsNullOrWhiteSpace(target.From)||
+                        !string.Equals(target.To,recipients.To,StringComparison.OrdinalIgnoreCase)||
+                        !string.Equals(target.Cc,recipients.Cc,StringComparison.OrdinalIgnoreCase))
+                        return MailQueryResult.Fail("compose_recipient_changed");
+                }
+                catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
+                catch(Exception){return MailQueryResult.Fail("compose_unavailable");}
+                string token=Guid.NewGuid().ToString("N");
+                _pending[token]=new Draft{Target=target,Body=body,Expires=DateTime.UtcNow.AddMinutes(30)};
+                var rendered=ReplyFormatting.Render(body);
+                return new MailQueryResult{Ok=true,Connected=true,DraftId=token,To=target.To,Cc=target.Cc,Subject=target.Subject,From=target.From,DraftBody=body,
+                    ReplyMode="compose",QuoteMode="none",SignatureText=target.SignatureText,DraftFormat=rendered.HasBold?"html":"plain",DraftHtml=rendered.HasBold?rendered.Html:null,
+                    DraftPlainText=rendered.VisibleText,HasReplySignature=target.HasReplySignature,SendState="prepared"};
+            }
             if(action=="prepare")
             {
                 string id,body,mode,quoteMode;
@@ -96,15 +130,18 @@ namespace OutlookPush.MailApi
                     ReplyMode=mode,QuoteMode=target.QuoteMode,SignatureText=target.SignatureText,DraftFormat=html?"html":"plain",DraftHtml=html?rendered.Html:null,DraftPlainText=rendered.VisibleText,
                     HasReplySignature=target.HasReplySignature,OmittedAttachmentCount=target.OmittedAttachmentCount,OmittedUnresolvedImageCount=target.OmittedUnresolvedImageCount,SendState="prepared"};
             }
-            if(action!="send")return MailQueryResult.Fail("invalid_reply_request");
+            if(action!="send"&&action!="compose_send")return MailQueryResult.Fail("invalid_reply_request");
             string draftId;
             Draft draft;
             if(values.Count!=1||!values.TryGetValue("draftId",out draftId)||!Regex.IsMatch(draftId,@"\A[a-f0-9]{32}\z")||
                 !_pending.TryGetValue(draftId,out draft))
                 return MailQueryResult.Fail("preview_missing_or_expired");
+            bool compose=draft.Target.Mode=="compose";
+            if(compose!=(action=="compose_send")||(compose&&!ComposeAvailable))
+                return MailQueryResult.Fail("preview_mode_mismatch");
             _pending.Remove(draftId);
             ReplyTarget fresh;
-            try{fresh=_lookup(draft.Target.EntryId,draft.Target.Mode,draft.Target.QuoteMode);}
+            try{fresh=compose?_composeLookup(draft.Target.To,draft.Target.Cc,draft.Target.Subject):_lookup(draft.Target.EntryId,draft.Target.Mode,draft.Target.QuoteMode);}
             catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
             catch(Exception){return MailQueryResult.Fail("source_or_recipient_unavailable");}
             if(!Enabled)return MailQueryResult.Fail("reply_disabled");
@@ -114,8 +151,9 @@ namespace OutlookPush.MailApi
             // any possible Outlook send, so uncertain attempts are not retried.
             // Treat formatting-only edits as the same visible message. Also
             // recognize a legacy v1.0.7/v1.0.8 raw-body attempt marker.
-            string digest=AttemptDigest(draft.Target.EntryId,ReplyFormatting.Render(draft.Body).VisibleText);
-            string legacy=AttemptDigest(draft.Target.EntryId,draft.Body);
+            string attemptKey=compose?"compose\0"+draft.Target.From.ToLowerInvariant()+"\0"+draft.Target.To.ToLowerInvariant()+"\0"+draft.Target.Cc.ToLowerInvariant()+"\0"+draft.Target.Subject:draft.Target.EntryId;
+            string digest=AttemptDigest(attemptKey,ReplyFormatting.Render(draft.Body).VisibleText);
+            string legacy=AttemptDigest(attemptKey,draft.Body);
             string record=Path.Combine(_ledger,digest+".attempt");
             try
             {
@@ -132,7 +170,7 @@ namespace OutlookPush.MailApi
             catch(Exception){return MailQueryResult.Fail("audit_unavailable");}
             try
             {
-                _send(fresh,draft.Body);
+                if(compose)_composeSend(fresh,draft.Body);else _send(fresh,draft.Body);
             }
             catch(ReplyFailure ex)
             {
@@ -146,6 +184,24 @@ namespace OutlookPush.MailApi
             }
             AppendStatus(record,"submitted");
             return new MailQueryResult{Ok=true,Connected=true,SendState="submitted"};
+        }
+        internal static ReplyRecipientSet ParseComposeRecipients(string to,string cc)
+        {
+            if(to==null||cc==null||to.Length>32000||cc.Length>32000)throw new ReplyFailure("compose_recipient_invalid");
+            var values=new List<ReplyAddress>();
+            foreach(var role in new[]{1,2})
+            {
+                string list=role==1?to:cc;
+                if(role==2&&list=="")continue;
+                foreach(string raw in list.Split(';'))
+                {
+                    string address=raw.Trim();
+                    if(!Regex.IsMatch(address,@"\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+\z"))
+                        throw new ReplyFailure("compose_recipient_invalid");
+                    values.Add(new ReplyAddress(role,address));
+                }
+            }
+            return ReplyRecipientSet.Create(values);
         }
         private static string AttemptDigest(string entryId,string body)
         {
@@ -167,7 +223,7 @@ namespace OutlookPush.MailApi
                 int equ=item.IndexOf('=');
                 if(equ<1)return false;
                 string key=item.Substring(0,equ),value=item.Substring(equ+1);
-                if(fields.ContainsKey(key)||key!="entryId"&&key!="body"&&key!="draftId"&&key!="replyMode"&&key!="quoteMode")return false;
+                if(fields.ContainsKey(key)||key!="entryId"&&key!="body"&&key!="draftId"&&key!="replyMode"&&key!="quoteMode"&&key!="to"&&key!="cc"&&key!="subject")return false;
                 try
                 {
                     using(var buffer=new MemoryStream())

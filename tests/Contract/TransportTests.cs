@@ -76,7 +76,7 @@ class TransportTests
     int submits=0;
     string submittedBody=null;
     var replyService=new MailReplyService(ledger,(id,mode,quoteMode)=>new ReplyTarget(id,"reply@example.invalid","RE: message","sender@example.invalid",cc:mode=="all"?"team@example.invalid":"",mode:mode,quoteMode:quoteMode),
-       (target,body)=>{submits++;submittedBody=body;});
+       (target,body)=>{submits++;submittedBody=body;},(to,cc,subject)=>new ReplyTarget("",to,subject,"sender@example.invalid",cc:cc,mode:"compose",quoteMode:"none"),(target,body)=>{submits++;submittedBody=body;});
     using(var server=new MailApiServer(IPAddress.Loopback,0,IPAddress.Loopback,MailApiServer.Fingerprint(client),serverCert,null,
        req=>new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder},replyService))
     {
@@ -97,7 +97,14 @@ class TransportTests
      Assert(rich.Contains("200 OK")&&rich.Contains("draftHtml")&&rich.Contains("strong")&&rich.Contains("team@example.invalid")&&submits==1,"rich ReplyAll preview not sent");
      var single=Post(port,pin,client,"/v1/reply/prepare","entryId=AC&body=hello&replyMode=single");
      Assert(single.Contains("200 OK")&&single.Contains("\"replyMode\":\"single\"")&&!single.Contains("team@example.invalid"),"explicit native single reply");
+     Assert(health.Contains("\"composeAvailable\":true"),"compose capability");
+     var newPreview=Post(port,pin,client,"/v1/compose/prepare","to=one%40example.invalid&cc=two%40example.invalid&subject=Test&body=hello");
+     Assert(newPreview.Contains("200 OK")&&newPreview.Contains("one@example.invalid")&&newPreview.Contains("two@example.invalid")&&submits==1,"new mail preview only");
+     var newId=Regex.Match(newPreview,"\"draftId\":\"([a-f0-9]{32})\"").Groups[1].Value;
+     Assert(Post(port,pin,client,"/v1/compose/send","draftId="+newId).Contains("200 OK")&&submits==2,"new mail submit fake delegate");
+     Assert(Post(port,pin,client,"/v1/compose/send","draftId="+newId).Contains("409 Error")&&submits==2,"new mail replay rejected");
      server.SetReplyEnabled(false);
+     Assert(Post(port,pin,client,"/v1/compose/prepare","to=one%40example.invalid&subject=Test&body=x").Contains("403 Error"),"new mail disabled");
      Assert(Post(port,pin,client,"/v1/reply/prepare","entryId=AB&body=test").Contains("403 Error"),"disabled reply route");
      Assert(Request(port,pin,client,"GET /v1/mail?folder=inbox HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK"),"read-only still working");
     }

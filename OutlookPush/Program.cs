@@ -101,19 +101,18 @@ namespace OutlookPush
                 return 0;
             }
             bool createdNew;
-            using (var mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
+            Mutex mutex=new Mutex(true,SingleInstanceMutexName,out createdNew);
+            if(!createdNew)
             {
-                if (!createdNew)
-                {
-                    // 已经有实例在运行。
-                    // --watchdog（计划任务守护调用）时静默退出；用户手动双击时给出提示。
-                    if (silent) return 0;
-
-                    MessageBox.Show("Outlook Push 已经在运行中，请查看系统托盘图标。",
-                        "Outlook Push", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return 0;
-                }
-
+                // An opened handle itself keeps the old named mutex alive.
+                // Release it before attempting to wait for the old process.
+                mutex.Dispose();
+                if(silent||updateStartup!=null)return 0;
+                mutex=StartupTakeoverCoordinator.TryAcquire(SingleInstanceMutexName,GuardMutexName);
+                if(mutex==null)return 0;
+            }
+            using(mutex)
+            {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 // Guard must not relaunch the old executable during update.
@@ -124,7 +123,8 @@ namespace OutlookPush
                     updateStartup.Set();
                     ResumeGuardAfterUpdate();
                 }
-                Application.Run(context);
+                using(StartupTakeoverCoordinator.Listen(context.ExitApplication))
+                    Application.Run(context);
                 return 0;
             }
         }
@@ -239,7 +239,7 @@ namespace OutlookPush
                             if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
                             {
                                 LogService.Info("守护检测到托盘程序不在运行，正在拉起…");
-                                Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+                                Process.Start(new ProcessStartInfo(exePath,"--watchdog") { UseShellExecute = true });
                             }
                         }
                     }
@@ -608,7 +608,7 @@ namespace OutlookPush
                 if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return;
 
                 LogService.Info("崩溃自愈：正在重新启动 " + exePath);
-                Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(exePath,"--watchdog") { UseShellExecute = true });
             }
             catch (Exception restartEx)
             {

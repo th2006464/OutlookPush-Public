@@ -237,7 +237,7 @@ namespace OutlookPush.MailApi
             finally{Release(attachments);}
         }
 
-        private static ReplyRecipientSet ResolveRecipients(OL.MailItem reply,string mode)
+        internal static ReplyRecipientSet ResolveRecipients(OL.MailItem reply,string mode)
         {
             OL.Recipients recipients=null;
             try

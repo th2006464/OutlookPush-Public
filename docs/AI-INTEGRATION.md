@@ -67,7 +67,7 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 邮件查询参数：days 1–3650，limit 元数据最多50/正文最多20，offset 0–100000，q 最多200字符，body=1 才返回正文（每封上限12000字符，检查 bodyTruncated）。按 nextOffset 分页，它是文件夹遍历位置，不是独立邮件数量。只包含 Outlook 本机默认文件夹当前可见的内容，不代表整个 Exchange 或归档。查询不修改邮件未读状态。避免大量并发。
 
 ## 5. 远程邮件回复：独立启用，逐封确认
-用户必须额外在 Windows 托盘勾选「远程邮件回复」并同意授权。AI 先查询原邮件的真实 EntryID，然后生成预览。默认 ReplyAll + signature_only（只包含批准的新正文和可核实签名文字，不引用源邮件及原图片/附件），仅允许对默认收件箱原邮件回复；不可创建任意邮件、改变收件人、密送、添加附件或上传任意 HTML。
+用户必须额外在 Windows 托盘勾选「远程邮件回复」并同意授权。AI 先查询原邮件的真实 EntryID，然后生成预览。默认 ReplyAll + signature_only（只包含批准的新正文和可核实签名文字，不引用源邮件及原图片/附件），仅允许对默认收件箱原邮件回复；回复接口不可改变原邮件收件人、密送、添加附件或上传任意 HTML。新建邮件使用独立 compose 路由，需逐封批准完整收件人、主题和正文。
 
 ~~~sh
 # 只预览；文件内容为拟写的新正文。
@@ -87,3 +87,8 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 - reply_disabled：只读与回复为独立权限，需用户手工确认。
 - preview_missing_or_expired / source_or_recipient_changed：重新预览并重新取得批准。
 - send_outcome_unknown：不应重发，检查真实发送记录。
+
+
+## 新建邮件（v1.0.18+）
+
+使用 [新邮件接口说明](new-mail-api.md) 中的 compose/prepare 和 compose/send，沿用已配对 mTLS 和显式发送权限。绝不自动发送未确认邮件。

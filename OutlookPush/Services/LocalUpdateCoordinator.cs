@@ -32,7 +32,7 @@ namespace OutlookPush.Services
     internal static class LocalUpdateCoordinator
     {
         public const string FeedFolder=@"D:\OutlookPush-Public-Updates";
-        private const string GateName="Local\\OutlookPush_Public_Update_v1";
+        internal const string GateName="Local\\OutlookPush_Public_Update_v1";
         private const string TrayMutexName="Local\\OutlookPush_Public_SingleInstance_v1";
         private const string GuardMutexName="Local\\OutlookPush_Public_Guard_v1";
         private const string EventPrefix="Local\\OutlookPush_Public_Update_";
@@ -40,6 +40,15 @@ namespace OutlookPush.Services
         {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OutlookPush-Public","updates");}}
 
         public static bool UpgradeInProgress {get{return Exists(GateName);}}
+        // Reuse the same edition-specific updater gate for manual handoff.
+        internal static Mutex TryAcquireTakeoverGate()
+        {
+            bool created;
+            var gate=new Mutex(false,GateName,out created);
+            if(created)return gate;
+            gate.Dispose();return null;
+        }
+
         public static bool IsPrivateHelperLocation()
         {
             string here=Path.GetFullPath(Assembly.GetExecutingAssembly().Location);

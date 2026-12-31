@@ -14,9 +14,9 @@
     <Description>Outlook Inbox 新邮件 → PushPlus 推送通知（Windows 托盘常驻）</Description>
     <Copyright>Copyright (c) 2026</Copyright>
 
-    <AssemblyVersion>1.0.17.0</AssemblyVersion>
-    <FileVersion>1.0.17.0</FileVersion>
-    <Version>1.0.17.0</Version>
+    <AssemblyVersion>1.0.18.0</AssemblyVersion>
+    <FileVersion>1.0.18.0</FileVersion>
+    <Version>1.0.18.0</Version>
 
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -39,6 +39,7 @@
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Security" />
+    <Reference Include="System.Management" />
   </ItemGroup>
 
   <!--
@@ -56,6 +57,12 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" LogicalName="OutlookPush.Assets.app.ico" />
+    <!-- Evidence of previously signed releases for same-edition startup handoff.
+         Exclude our own manifest to keep deterministic builds non-self-referential. -->
+    <EmbeddedResource Include="../release/OutlookPush-*.manifest"
+                      Exclude="../release/OutlookPush-$([System.Version]::Parse('$(Version)').ToString(3)).manifest">
+      <LogicalName>OutlookPush.Takeover.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <!--

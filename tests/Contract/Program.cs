@@ -26,6 +26,6 @@ class Program
   Reject("GET","//evil.test/v1/mail");Reject("GET","/health?x=y");Reject("GET","/v1/mail?folder=sent&body=yes");
   Assert(MailApiContract.Clip("abcdef",3)=="abc","clip");
   Assert(MailApiContract.Match("OA Request","oa"),"search case-insensitive");
-  Console.WriteLine("Mail API contract checks passed"); PairingTests.Run(); TransportTests.Run(); ReplyTests.Run(); UpdateTests.Run(); ReplyFormattingTests.Run(); RecipientTests.Run(); AttachmentPolicyTests.Run(); SignedUpdateTests.Run(); MissingImageTests.Run(); PushSettingsTests.Run(); ServerCertificateTests.Run();
+  Console.WriteLine("Mail API contract checks passed"); PairingTests.Run(); TransportTests.Run(); ReplyTests.Run(); ComposeTests.Run(); UpdateTests.Run(); ReplyFormattingTests.Run(); RecipientTests.Run(); AttachmentPolicyTests.Run(); SignedUpdateTests.Run(); MissingImageTests.Run(); PushSettingsTests.Run(); ServerCertificateTests.Run();
  }
 }

@@ -105,6 +105,17 @@ namespace OutlookPush.Outlook
             MailApi.OutlookMailReply.Submit(_session,target,body);
         }
 
+        internal MailApi.ReplyTarget InspectCompose(string to,string cc,string subject)
+        {
+            if(_disposed||_state!=MonitorState.Connected||_session==null)throw new MailApi.ReplyFailure("outlook_not_connected");
+            return MailApi.OutlookMailCompose.Inspect(_session,to,cc,subject);
+        }
+        internal void SubmitCompose(MailApi.ReplyTarget target,string body)
+        {
+            if(_disposed||_state!=MonitorState.Connected||_session==null)throw new MailApi.ReplyFailure("outlook_not_connected");
+            MailApi.OutlookMailCompose.Submit(_session,target,body);
+        }
+
         public MonitorState State
         {
             get { return _state; }
