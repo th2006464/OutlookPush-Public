@@ -141,6 +141,28 @@ namespace OutlookPush.Configuration
             }
         }
 
+        // Remote push commands must never report success on a swallowed write
+        // error. Use same-directory atomic replacement, with no delete fallback.
+        internal static bool TrySavePushState(AppConfig config)
+        {
+            if(config==null)return false;
+            lock(SyncRoot)
+            {
+                string tmp=ConfigPath+".push."+Guid.NewGuid().ToString("N")+".tmp";
+                try
+                {
+                    Directory.CreateDirectory(AppDataDir);
+                    config.Normalize();
+                    File.WriteAllText(tmp,Serialize(config),new UTF8Encoding(false));
+                    if(File.Exists(ConfigPath))File.Replace(tmp,ConfigPath,null);
+                    else File.Move(tmp,ConfigPath);
+                    return true;
+                }
+                catch { Services.LogService.Warn("保存消息推送状态失败。");return false; }
+                finally{try{if(File.Exists(tmp))File.Delete(tmp);}catch{}}
+            }
+        }
+
         #endregion
 
         #region 状态

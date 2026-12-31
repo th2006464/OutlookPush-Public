@@ -61,3 +61,12 @@ dotnet run --project tests/Contract/Contract.csproj -c Release
 - 新建邮件接口：`POST /v1/compose/prepare`（`to`、可选 `cc`、`subject`、`body`），`POST /v1/compose/send`（仅一次性 `draftId`）。复用双向 TLS 与主动开启的「远程邮件发送 / 回复」权限；健康检查新增 `composeAvailable`。完整实际发件账号、To/CC、主题、正文逐封确认后提交。默认账号必须唯一对应 Outlook 默认收件箱存储，拒绝地址重定向、BCC、任意 HTML、附件与未批准正文变化。加粗依旧采用安全标记；新建邮件不自动提取签名，如需签名请纳入已批准正文。防重复与结果未知禁止自动重试机制不变。[新邮件配对及调用说明](docs/new-mail-api.md)。
 - 手动启动较新版本时，仅在确定为同用户、同会话、同发布签名的旧版之后显示“新版接管”确认。等待已有守护进程协作退出，优先使用协作退出事件，旧版则由 Windows Restart Manager 请求正常退出；严格核对 PID 和启动时间、不强杀、不关闭 Outlook、不覆盖旧文件。若旧版无法自动响应，提示从旧版托盘退出，新版继续等待接管。相同或较新版本已在运行、身份不确定时不停止其他进程。配置与已有邮件权限策略保持不变；重启后需主动开启接口。
 - 签名升级清单中仅嵌入早期版本清单用于核验，当前版清单不自引用；私有与公开版本使用各自独立密钥、升级锁和进程识别。自动化测试覆盖新建邮件授权、地址与正文核验、防重和版本接管策略；真实 Windows COM 创建/发送及跨版本实际退出仍需实机测试。
+
+## v1.0.19 · 远程消息推送管理
+
+在 Windows 托盘开启已配对的“邮件只读接口”，再单独勾选“远程消息推送管理”并确认授权。关闭接口、撤销勾选或退出程序即撤销远程写入授权；已保存的 PushPlus 推送开关和恢复时间仍跨重启保留。仅允许已配对 IP 与双向 TLS 证书访问，不可修改邮件读取或发送授权、推送令牌、收件人、TLS 或其他配置。
+
+- GET `/v1/push`：查询 `pushEnabled`（推送开关）、`pushConfigured`（已配置令牌）、`pushManagementEnabled`（远程写权限）、`connected`（Outlook 连接状态）。这些状态不代表 PushPlus 送达成功。
+- POST `/v1/push`：仅接受 `Content-Type: application/x-www-form-urlencoded` 和严格的 `enabled=true` 或 `enabled=false`。同一目标重复请求不会重置恢复时间。失败不报告成功；超时后先查询状态。
+- 已配对客户端：`python3 tools/dot_reader.py --server-pin <SERVER_SHA256> --push-status`；用户明确要求开启/关闭时使用 `--set-push true` 或 `--set-push false`（公共版本还需传入已配对主机与证书目录）。
+- 关闭时取消待处理及重试任务，已被服务端接受的通知无法撤回；重新开启只发送恢复后收到的邮件，不补发之前的历史。无已配置令牌时拒绝远程开启。邮件监控与读取接口独立，不会因关闭消息推送而停用。

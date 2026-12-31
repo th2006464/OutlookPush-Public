@@ -48,11 +48,20 @@ class TransportTests
   using(var rejected=Cert("other",true))
   {
    var serverCert=Cert("server",false);
-   int reads=0;
+   int reads=0;bool pushOn=false;int writes=0;
    using(var server=new MailApiServer(IPAddress.Loopback,0,IPAddress.Loopback,MailApiServer.Fingerprint(client),serverCert,null,
-     req=>{Interlocked.Increment(ref reads);return new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder};}))
+     req=>{Interlocked.Increment(ref reads);return new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder};},push: desired=>{if(desired.HasValue){if(desired.Value!=pushOn){writes++;pushOn=desired.Value;}}return new MailQueryResult{Ok=true,PushEnabled=pushOn,PushConfigured=true};}))
    {
     server.Start();int port=server.Port;string pin=server.ServerPin;
+    Assert(Request(port,pin,client,"GET /v1/push HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("\"pushEnabled\":false"),"paired push status");
+    Assert(Post(port,pin,client,"/v1/push","enabled=true").Contains("403 Error")&&writes==0,"push management defaults off");
+    server.SetPushManagementEnabled(true);
+    Assert(Post(port,pin,client,"/v1/push","enabled=true&replyEnabled=true").Contains("400 Error")&&writes==0,"only exact boolean permitted");
+    Assert(Post(port,pin,client,"/v1/push","enabled=true").Contains("\"pushEnabled\":true")&&writes==1&&!server.ReplyEnabled,"remote enable only push");
+    Assert(Post(port,pin,client,"/v1/push","enabled=true").Contains("200 OK")&&writes==1,"idempotent enable");
+    Assert(Post(port,pin,client,"/v1/push","enabled=false").Contains("\"pushEnabled\":false")&&writes==2,"remote disable");
+    server.SetPushManagementEnabled(false);
+    Assert(Post(port,pin,client,"/v1/push","enabled=true").Contains("403 Error")&&writes==2,"revoked remote push");
     Assert(Rejected(port,pin,null),"missing client auth");
     Assert(Rejected(port,pin,rejected),"wrong cert");
     Assert(reads==0,"unauthenticated request reached mailbox");

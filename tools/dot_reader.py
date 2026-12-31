@@ -37,6 +37,8 @@ def main():
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--folder",choices=["inbox","sent"])
     mode.add_argument("--health",action="store_true")
+    mode.add_argument("--push-status",action="store_true")
+    mode.add_argument("--set-push",choices=["true","false"],help="Only after user asks to set PushPlus delivery explicitly")
     mode.add_argument("--prepare-reply",metavar="INBOX_ENTRY_ID")
     mode.add_argument("--send-reply",metavar="DRAFT_ID")
     mode.add_argument("--prepare-new",action="store_true")
@@ -57,7 +59,13 @@ def main():
     method="GET"; request_body=None; headers={}
     if not a.prepare_new and any(x is not None for x in (a.to,a.cc,a.subject)):
         p.error("Recipient and subject options are only for --prepare-new")
-    if a.prepare_new:
+    if a.push_status or a.set_push is not None:
+        if a.reply_file is not None or a.confirm_approved or a.reply_mode is not None or a.quote_mode is not None:
+            p.error("Mail send options are not allowed for push management")
+        path="/v1/push"
+        if a.set_push is not None:
+            method="POST";request_body=("enabled="+a.set_push).encode("ascii")
+    elif a.prepare_new:
         if not a.to or not a.subject or a.reply_file is None or a.confirm_approved or a.reply_mode is not None or a.quote_mode is not None:
             p.error("Use --to, --subject, optional --cc and --reply-file to preview new mail")
         if a.reply_file=="-":body=sys.stdin.read(12001)

@@ -37,6 +37,7 @@ namespace OutlookPush
         private MailApi.MailApiPairing _activePairing;
         private ToolStripMenuItem _mMailApi;
         private ToolStripMenuItem _mMailReply;
+        private ToolStripMenuItem _mRemotePush;
         private ToolStripMenuItem _mCheckUpdates;
         private bool _checkingUpdates;
         private UpgradeLease _upgradeLease;
@@ -123,6 +124,9 @@ namespace OutlookPush
             _mMailReply = MenuItem("远程邮件发送 / 回复",(s,e)=>ToggleMailReply());
             _mMailReply.CheckOnClick = false;
             _menu.Items.Add(_mMailReply);
+            _mRemotePush = MenuItem("远程消息推送管理",(s,e)=>ToggleRemotePush());
+            _mRemotePush.CheckOnClick=false;
+            _menu.Items.Add(_mRemotePush);
             _menu.Items.Add(MenuItem("查看邮件接口连接信息", (s,e) => ShowMailApiInfo()));
             _mCheckUpdates = MenuItem("检查更新", async (s,e)=> await CheckUpdatesAsync());
             _menu.Items.Add(_mCheckUpdates);
@@ -521,6 +525,7 @@ namespace OutlookPush
             // A canceled authorization or failed listener must never be checked.
             if (_mMailApi != null) _mMailApi.Checked = _mailApi != null;
             if (_mMailReply != null) _mMailReply.Checked = _mailApi != null && _mailApi.ReplyEnabled;
+            if (_mRemotePush != null) _mRemotePush.Checked = _mailApi != null && _mailApi.PushManagementEnabled;
         }
 
         private async Task CheckUpdatesAsync()
@@ -625,7 +630,7 @@ namespace OutlookPush
                     System.Net.IPAddress.Parse(pairing.BindAddress), pairing.Port,
                     System.Net.IPAddress.Parse(pairing.ReaderAddress), pairing.ReaderCertificateSha256,
                     cert, SynchronizationContext.Current, _monitor.QueryReadOnly,
-                    new MailApi.MailReplyService(Path.Combine(ConfigManager.AppDataDir,"reply-attempts"),_monitor.InspectReply,_monitor.SubmitReply,_monitor.InspectCompose,_monitor.SubmitCompose));
+                    new MailApi.MailReplyService(Path.Combine(ConfigManager.AppDataDir,"reply-attempts"),_monitor.InspectReply,_monitor.SubmitReply,_monitor.InspectCompose,_monitor.SubmitCompose),RemotePushState);
                 cert=null; // the listener now owns this handle
                 if (SynchronizationContext.Current == null)
                     throw new InvalidOperationException("Outlook UI context unavailable");
@@ -665,6 +670,34 @@ namespace OutlookPush
             RefreshMailMenu();
         }
 
+        private void ToggleRemotePush()
+        {
+            if(_mailApi==null){MessageBox.Show("请先开启邮件只读接口。","远程消息推送管理");return;}
+            if(_mailApi.PushManagementEnabled){_mailApi.SetPushManagementEnabled(false);RefreshMailMenu();return;}
+            if(MessageBox.Show("允许已配对设备查询并开启或关闭 PushPlus 邮件推送？不允许更改推送令牌、收件人、邮件读写权限或其他配置。此授权在关闭接口或退出程序时失效。","远程消息推送管理授权",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+            _mailApi.SetPushManagementEnabled(true);RefreshMailMenu();
+        }
+
+        private MailApi.MailQueryResult RemotePushState(bool? desired)
+        {
+            // Runs on the Outlook UI STA. Preserve the existing delivery gate
+            // and persist before applying so failed writes never claim success.
+            if(desired.HasValue)
+            {
+                var candidate=_config.Clone();
+                if(desired.Value&&!candidate.HasToken)return MailApi.MailQueryResult.Fail("push_not_configured");
+                bool changed=_config.PushEnabled!=desired.Value;
+                AppConfig active;
+                if(!_pushGate.TryApplyPushState(desired.Value,DateTime.UtcNow,ConfigManager.TrySavePushState,out active))
+                    return MailApi.MailQueryResult.Fail("push_save_failed");
+                _config=active;
+                if(_settingsForm!=null&&_settingsForm.Visible)_settingsForm.UpdatePushEnabled(_config.PushEnabled);
+                if(changed)LogService.Info("远程消息推送已"+(_config.PushEnabled?"开启":"关闭")+"。");
+                RefreshMenu();
+            }
+            return new MailApi.MailQueryResult{Ok=true,Connected=_monitor.State==MonitorState.Connected,PushEnabled=_config.PushEnabled,PushConfigured=_config.HasToken};
+        }
+
         private void ShowMailApiInfo()
         {
             if (_mailApi == null || _activePairing == null) {
@@ -674,7 +707,7 @@ namespace OutlookPush
             var pairing = _activePairing;
             string text = "地址: https://" + pairing.BindAddress + ":" + pairing.Port +
                 "\r\n读取设备: " + pairing.ReaderAddress + "\r\n服务器证书 SHA256 指纹: " + _mailApi.ServerPin +
-                "\r\n远程发送 / 回复: " + (_mailApi.ReplyEnabled ? "已开启" : "关闭");
+                "\r\n远程发送 / 回复: " + (_mailApi.ReplyEnabled ? "已开启" : "关闭")+ "\r\n远程消息推送管理: "+(_mailApi.PushManagementEnabled?"已开启":"关闭");
             using (var form = new Form { Text = "邮件接口连接信息", Width=620,Height=220,StartPosition=FormStartPosition.CenterScreen,ShowInTaskbar=false })
             {
                 var box = new TextBox { Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,Text=text,ScrollBars=ScrollBars.Vertical };

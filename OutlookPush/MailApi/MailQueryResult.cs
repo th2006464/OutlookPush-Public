@@ -39,6 +39,9 @@ namespace OutlookPush.MailApi
         [DataMember(Name="replyFormatting",EmitDefaultValue=false)] public string ReplyFormatting {get;set;}
         [DataMember(Name="replyAttachmentPolicy",EmitDefaultValue=false)] public string ReplyAttachmentPolicy {get;set;}
         [DataMember(Name="replyMissingImagePolicy",EmitDefaultValue=false)] public string ReplyMissingImagePolicy {get;set;}
+        [DataMember(Name="pushEnabled",EmitDefaultValue=false)] public bool? PushEnabled {get;set;}
+        [DataMember(Name="pushConfigured",EmitDefaultValue=false)] public bool? PushConfigured {get;set;}
+        [DataMember(Name="pushManagementEnabled",EmitDefaultValue=false)] public bool? PushManagementEnabled {get;set;}
         public static MailQueryResult Fail(string error)
         { return new MailQueryResult { Ok=false,Error=error }; }
     }

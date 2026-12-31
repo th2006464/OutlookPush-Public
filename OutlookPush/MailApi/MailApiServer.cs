@@ -23,6 +23,10 @@ namespace OutlookPush.MailApi
         private readonly Func<MailRequest,MailQueryResult> _read;
         private readonly SynchronizationContext _sta;
         private readonly MailReplyService _reply;
+        private readonly Func<bool?,MailQueryResult> _push;
+        private volatile bool _pushManagementEnabled;
+        public bool PushManagementEnabled { get { return _push!=null&&_pushManagementEnabled; } }
+        public void SetPushManagementEnabled(bool enabled){_pushManagementEnabled=enabled;}
         public bool ReplyEnabled {get{return _reply!=null&&_reply.Enabled;}}
         public void SetReplyEnabled(bool enabled){if(_reply!=null)_reply.SetEnabled(enabled);}
         private readonly TcpListener _listener;
@@ -34,7 +38,7 @@ namespace OutlookPush.MailApi
         public string ServerPin {get {return Fingerprint(_certificate);}}
 
         public MailApiServer(IPAddress bind,int port,IPAddress allowed,string clientPin, X509Certificate2 certificate,
-            SynchronizationContext sta,Func<MailRequest,MailQueryResult> read,MailReplyService reply=null)
+            SynchronizationContext sta,Func<MailRequest,MailQueryResult> read,MailReplyService reply=null,Func<bool?,MailQueryResult> push=null)
         {
             if(bind==null||allowed==null||bind.AddressFamily!=AddressFamily.InterNetwork||
                 allowed.AddressFamily!=AddressFamily.InterNetwork||bind.Equals(IPAddress.Any)||allowed.Equals(IPAddress.Any))
@@ -42,7 +46,7 @@ namespace OutlookPush.MailApi
             if(string.IsNullOrEmpty(clientPin)||clientPin.Length!=64||certificate==null||!certificate.HasPrivateKey)
                 throw new ArgumentException("A paired certificate is required.");
             _allowed=allowed;_clientPin=clientPin.ToLowerInvariant();_certificate=certificate;
-            _sta=sta;_read=read??throw new ArgumentNullException("read");_reply=reply;
+            _sta=sta;_read=read??throw new ArgumentNullException("read");_reply=reply;_push=push;
             _listener=new TcpListener(bind,port);
         }
         public static X509Certificate2 CreateServerCertificate()
@@ -132,6 +136,10 @@ namespace OutlookPush.MailApi
                 string name=header.Substring(0,i),value=header.Substring(i+1).Trim();
                 if(headers.ContainsKey(name))return;headers[name]=value;
             }
+            if(first[1]=="/v1/push"&&(first[0]=="GET"||first[0]=="POST"))
+            {
+                ServePush(ssl,first[0],headers);return;
+            }
             if(first[0]=="POST"&&(first[1]=="/v1/reply/prepare"||first[1]=="/v1/reply/send"||first[1]=="/v1/compose/prepare"||first[1]=="/v1/compose/send"))
             {
                 ServeReply(ssl,first[1].StartsWith("/v1/compose/",StringComparison.Ordinal)?"compose_"+first[1].Substring("/v1/compose/".Length):first[1].Substring("/v1/reply/".Length),headers);
@@ -165,6 +173,46 @@ namespace OutlookPush.MailApi
             }
             if(!_stopped)Reply(ssl,response.Ok?200:503,response);
         }
+        private void ServePush(Stream ssl,string method,Dictionary<string,string> headers)
+        {
+            string length,type;
+            bool? desired=null;
+            if(headers.ContainsKey("Transfer-Encoding"))
+            {Reply(ssl,400,MailQueryResult.Fail("invalid_push_request"));return;}
+            if(method=="POST")
+            {
+                int count;
+                if(!headers.TryGetValue("Content-Type",out type)||type!="application/x-www-form-urlencoded"||
+                    !headers.TryGetValue("Content-Length",out length)||!int.TryParse(length,NumberStyles.None,CultureInfo.InvariantCulture,out count)||count<1||count>128)
+                {Reply(ssl,400,MailQueryResult.Fail("invalid_push_request"));return;}
+                byte[] bytes=new byte[count];int at=0;
+                while(at<count){int n=ssl.Read(bytes,at,count-at);if(n<=0)return;at+=n;}
+                string body=Encoding.ASCII.GetString(bytes);
+                if(body=="enabled=true")desired=true;else if(body=="enabled=false")desired=false;
+                else {Reply(ssl,400,MailQueryResult.Fail("invalid_push_request"));return;}
+            }
+            else if(headers.TryGetValue("Content-Length",out length)&&length!="0")
+            {Reply(ssl,400,MailQueryResult.Fail("request_body_forbidden"));return;}
+            if(_push==null){Reply(ssl,404,MailQueryResult.Fail("push_unavailable"));return;}
+            if(desired.HasValue&&!PushManagementEnabled){Reply(ssl,403,MailQueryResult.Fail("push_management_disabled"));return;}
+            Func<MailQueryResult> run=()=>{
+                // Recheck the local grant on the STA, after any queued delay.
+                if(_stopped||desired.HasValue&&!PushManagementEnabled)return MailQueryResult.Fail("push_management_disabled");
+                try{var result=_push(desired);result.PushManagementEnabled=PushManagementEnabled;return result;}
+                catch{return MailQueryResult.Fail("push_state_failed");}
+            };
+            MailQueryResult response;
+            if(_sta==null)response=run();
+            else
+            {
+                var tcs=new TaskCompletionSource<MailQueryResult>();
+                _sta.Post(_=>{if(!tcs.Task.IsCompleted)tcs.TrySetResult(run());},null);
+                if(!tcs.Task.Wait(25000))tcs.TrySetResult(MailQueryResult.Fail(desired.HasValue?"push_outcome_unknown":"push_timeout"));
+                response=tcs.Task.Result;
+            }
+            if(!_stopped)Reply(ssl,response.Ok?200:response.Error=="push_management_disabled"?403:409,response);
+        }
+
         private void ServeReply(Stream ssl,string action,Dictionary<string,string> headers)
         {
             string type,rawLength;

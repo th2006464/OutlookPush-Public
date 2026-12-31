@@ -70,6 +70,21 @@ internal static class PushSettingsTests
                 Check(restarted.TryAcquire(resumesAt.AddSeconds(1), out active, out queued), "unrelated edits do not change cutoff");
             }
         }
+        using(var remote=new PushDeliveryGate(prior))
+        {
+            AppConfig active,saved=null;
+            CancellationToken token;
+            Check(remote.TryAcquire(null,out active,out token),"remote test initial enabled");
+            Check(!remote.TryApplyPushState(false,resumesAt,_=>false,out active)&&active.PushEnabled&&!token.IsCancellationRequested,"failed persistence leaves live settings intact");
+            Check(remote.TryApplyPushState(false,resumesAt,c=>{saved=RoundTrip(c);return true;},out active)&&!saved.PushEnabled&&!active.PushEnabled&&token.IsCancellationRequested,"remote pause committed and persisted");
+            Check(remote.TryApplyPushState(true,resumesAt.AddMinutes(1),c=>{saved=RoundTrip(c);return true;},out active)&&saved.PushEnabled,"remote resume persisted");
+            Check(remote.TryApplyPushState(true,resumesAt.AddMinutes(5),c=>{saved=RoundTrip(c);return true;},out active),"remote resume idempotent");
+            using(var restarted=new PushDeliveryGate(saved))
+            {
+                Check(!restarted.TryAcquire(resumesAt.AddSeconds(5),out active,out token),"no paused backfill after restart");
+                Check(restarted.TryAcquire(resumesAt.AddMinutes(2),out active,out token),"repeat enable did not shift boundary");
+            }
+        }
         Console.WriteLine("Push settings compatibility, cancellation, resume cutoff and persistence checks passed");
     }
 }
