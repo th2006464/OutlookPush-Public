@@ -1,0 +1,66 @@
+# 构建产物
+[Bb]in/
+[Oo]bj/
+[Oo]utlookPush/[Bb]in/
+[Oo]utlookPush/[Oo]bj/
+[Oo]utlookPush/[Dd]ebug/
+[Oo]utlookPush/[Rr]elease/
+[Ll]og/
+[Ll]ogs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.userprefs
+.vs/
+
+# 注意：release/OutlookPush.exe 是发布产物，刻意纳入版本控制，不要忽略
+!release/
+
+# NuGet
+*.nupkg
+packages/
+!packages/build/
+
+# 构建中间文件
+*.pdb
+*.cache
+*.ilk
+*.meta
+*.obj
+*.pch
+*.tlog
+*.log
+*.tmp
+*.tmp_proj
+
+# 安全：绝不提交真实 Token 或个人数据
+**/config.json
+!OutlookPush/**/config.json.sample
+**/state.json
+**/selftest.txt
+*.corrupted.*
+
+# OS
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+
+# 工作区内部笔记
+.workbuddy/
+
+# Python local test caches
+__pycache__/
+*.pyc
+
+# Local-only identity, paired devices, signing keys, mail and logs
+**/mail-api-pairing.json
+**/reply-attempts/
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+.env*

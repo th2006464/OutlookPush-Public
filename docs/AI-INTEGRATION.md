@@ -1,0 +1,89 @@
+# AI 接入 OutlookPush-Public
+
+本方案直接连接用户 Windows 电脑，不依赖 Microsoft Graph、密码抓取、浏览器控制或公网转发。Windows 必须开机、用户已登录、经典 Outlook 与 OutlookPush 正常运行。AI 的执行环境必须能直接访问 Windows 的私有网络，例如同一 LAN 或已有授权的私有网络。如果云端 AI 无法访问，请使用受信任的本地执行器，不要开放公网。
+
+## 1. 原理
+AI 的本地 Python 客户端使用 HTTPS / TLS 1.2 与 Windows OutlookPush 连接；OutlookPush 再通过 Outlook COM/MAPI 访问当前用户的默认邮箱文件夹。
+
+- 只有用户在托盘手工开启「邮件只读接口」后 Windows 才监听指定本机 IPv4；严格核对连接来源 IPv4。
+- Windows 校验读取设备的客户端证书 DER SHA-256 指纹。客户端必须持有对应私钥，并另外核验 Windows 会话生成的自签名服务器证书 DER SHA-256 指纹。在验证服务器指纹之前不发送 HTTP 数据。
+- 服务器使用临时 RSA 2048 自签名证书（有效期 30 天）；重新启用接口或重启后指纹可能改变。每次从 Windows 托盘可信地取得新的公开指纹，不可随意信任陌生证书或跳过验证。
+- 客户端证书和私钥由读取设备生成；只向 Windows 所有者提供公开指纹。严禁把任何私钥、PushPlus Token、邮箱密码上传或发给其他人。
+
+## 2. AI 执行环境生成自己的证书
+macOS/Linux 或具备 OpenSSL 的环境：
+
+~~~sh
+umask 077
+mkdir -p "$HOME/.config/outlookpush-public"
+chmod 700 "$HOME/.config/outlookpush-public"
+cd "$HOME/.config/outlookpush-public"
+# 仅首次创建；不要覆盖已存在的证书和私钥。
+test ! -e client.key && test ! -e client.crt && openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 -subj "/CN=OutlookPush Reader" -addext "extendedKeyUsage=clientAuth" -keyout client.key -out client.crt
+chmod 600 client.key
+openssl x509 -in client.crt -outform DER | openssl dgst -sha256
+~~~
+
+上一步打印的 64 位十六进制 SHA256 为客户端公开证书指纹。只共享这个指纹，不要共享 client.key。需 Python 3 和 OpenSSL（不同操作系统的安装方式不同）。
+
+## 3. Windows 用户配置本地配对
+
+使用 ipconfig 或系统网络详细信息确认 Windows 和读取设备 IPv4。以下均为示例，必须改成自己的地址和上一步的客户端证书指纹：
+
+~~~powershell
+$dir = Join-Path $env:APPDATA 'OutlookPush-Public'
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+@{
+  BindAddress = '192.168.50.10'             # Windows Outlook 电脑
+  ReaderAddress = '192.168.50.20'           # AI 实际读取设备
+  ReaderCertificateSha256 = '替换为64位客户端证书SHA256'
+  Port = 18765
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir 'mail-api-pairing.json') -Encoding UTF8
+~~~
+
+仅允许确切私有 IPv4（RFC1918、CGNAT/Tailscale 或 loopback），拒绝 0.0.0.0、公网、通配符；端口 1024–65535；指纹必须为 64 位十六进制、非全零。配置缺失或不合法时拒绝监听。防火墙如阻拦，由有权限的用户按组织规则仅允许指定可信读取设备访问该 TCP 端口，不得关闭防火墙或安全软件、不得映射公网。配对文件更改后须手工关闭并重新开启接口。
+
+在 Windows 托盘右键勾选「邮件只读接口」，显示服务器地址、读取设备及当前服务器 SHA256 指纹。通过可信渠道核对并提供公开服务器指纹给 AI。默认关闭，每次重启程序需明确开启。
+
+## 4. AI 连接测试与查询
+下载本仓库 tools/dot_reader.py。它只用 Python 标准库的 SSL 和 HTTP 客户端，验证服务器指纹后才发送请求。替换示例 IP 和服务器公开指纹：
+
+~~~sh
+python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --health
+python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --folder inbox --days 30 --limit 2 --body
+python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --folder sent --days 30 --limit 2 --body
+~~~
+
+默认端口 18765，可用 --port 修改；--cert-dir 指定包含 client.crt 与 client.key 的目录。只读取用户授权范围内的信息，不要将原始邮件正文、地址、EntryID 写入公共日志或开源项目。
+
+| HTTPS 路由 | 功能 |
+| --- | --- |
+| GET /health | 验证配对连接及 Outlook 状态、replyEnabled、replyModes |
+| GET /v1/mail?folder=inbox | 默认收件箱 |
+| GET /v1/mail?folder=sent | 默认已发送 |
+| POST /v1/reply/prepare | 预览原邮件的原生回复 |
+| POST /v1/reply/send | 提交已批准的预览 ID |
+
+邮件查询参数：days 1–3650，limit 元数据最多50/正文最多20，offset 0–100000，q 最多200字符，body=1 才返回正文（每封上限12000字符，检查 bodyTruncated）。按 nextOffset 分页，它是文件夹遍历位置，不是独立邮件数量。只包含 Outlook 本机默认文件夹当前可见的内容，不代表整个 Exchange 或归档。查询不修改邮件未读状态。避免大量并发。
+
+## 5. 远程邮件回复：独立启用，逐封确认
+用户必须额外在 Windows 托盘勾选「远程邮件回复」并同意授权。AI 先查询原邮件的真实 EntryID，然后生成预览。默认 ReplyAll，仅允许对默认收件箱原邮件回复；不可创建任意邮件、改变收件人、密送、添加附件或上传任意 HTML。
+
+~~~sh
+# 只预览；文件内容为拟写的新正文。
+python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --prepare-reply '<真实收件箱EntryID>' --reply-mode all --reply-file ./draft.txt
+
+# 仅在用户明确批准实际预览、完整收件人、正文及附件省略提示后，执行一次。
+python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --send-reply '<已批准的draftId>' --confirm-approved
+~~~
+
+--reply-mode single 为单独回复原 Reply-To。预览含 From/To/CC/Subject、draftBody、draftPlainText、draftFormat、draftHtml（适用时）、省略普通附件和缺失图像的数量。输入一行内配对的 **重点** 支持加粗，其他输入转义，不执行 HTML。草稿 30 分钟内有效、一次性；关闭回复权限撤销草稿。服务器发送前核对原邮件、账号、收件人、引用与图片摘要，任何变化均拒绝。提交 Outlook 不等于对方已收到；结果未知时禁止自动重试，先核查发件箱/已发送。逐封批准由 AI 客户端负责，接口本身不能识别聊天中的真人批准。
+
+## 6. 故障排查
+- Connection refused：本机 IPv4、接口开关、端口、防火墙与 Outlook 运行状态。
+- TLS certificate fingerprint mismatch：由 Windows 所有者复制本次公开服务器指纹并核对，绝不能忽略。
+- 握手失败：检查来源 IP、客户端证书指纹与私钥是否匹配、证书有效期。
+- outlook_not_connected / outlook_unavailable：确认经典 Outlook 正常，缓存或 MAPI 连接可能尚未就绪；重启 Outlook 后测试。
+- reply_disabled：只读与回复为独立权限，需用户手工确认。
+- preview_missing_or_expired / source_or_recipient_changed：重新预览并重新取得批准。
+- send_outcome_unknown：不应重发，检查真实发送记录。

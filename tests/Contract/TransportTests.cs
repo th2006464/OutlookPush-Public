@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using OutlookPush.MailApi;
+class TransportTests
+{
+ static X509Certificate2 Cert(string name, bool client)
+ {
+  using(var rsa=RSA.Create(2048))
+  {
+   var req=new CertificateRequest("CN="+name,rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+   var oids=new OidCollection();oids.Add(new Oid(client?"1.3.6.1.5.5.7.3.2":"1.3.6.1.5.5.7.3.1"));
+   req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(oids,false));
+   return req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
+  }
+ }
+ static void Assert(bool value,string message){if(!value)throw new Exception(message);}
+ static string Request(int port,string pin,X509Certificate2 cert,string request)
+ {
+  using(var c=new TcpClient("127.0.0.1",port))
+  using(var ssl=new SslStream(c.GetStream(),false,(s,x,chain,errors)=>x!=null&&MailApiServer.Fingerprint(x)==pin))
+  {
+   c.ReceiveTimeout=4000;c.SendTimeout=4000;
+   ssl.ReadTimeout=4000;ssl.WriteTimeout=4000;
+   ssl.AuthenticateAsClient("test",cert==null?new X509CertificateCollection():new X509CertificateCollection{cert},SslProtocols.Tls12,false);
+   byte[] b=Encoding.ASCII.GetBytes(request);ssl.Write(b,0,b.Length);ssl.Flush();
+   using(var read=new StreamReader(ssl,Encoding.UTF8))return read.ReadToEnd();
+  }
+ }
+ static bool Rejected(int port,string pin,X509Certificate2 cert)
+ {
+  try{return !Request(port,pin,cert,"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK");}
+  catch(AuthenticationException){return true;}catch(IOException){return true;}catch(SocketException){return true;}
+ }
+ static string Post(int port,string pin,X509Certificate2 cert,string path,string body)
+ {return Request(port,pin,cert,"POST "+path+" HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "+Encoding.ASCII.GetByteCount(body)+"\r\n\r\n"+body);}
+ public static void Run()
+ {
+  using(var client=Cert("reader",true))
+  using(var rejected=Cert("other",true))
+  {
+   var serverCert=Cert("server",false);
+   int reads=0;
+   using(var server=new MailApiServer(IPAddress.Loopback,0,IPAddress.Loopback,MailApiServer.Fingerprint(client),serverCert,null,
+     req=>{Interlocked.Increment(ref reads);return new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder};}))
+   {
+    server.Start();int port=server.Port;string pin=server.ServerPin;
+    Assert(Rejected(port,pin,null),"missing client auth");
+    Assert(Rejected(port,pin,rejected),"wrong cert");
+    Assert(reads==0,"unauthenticated request reached mailbox");
+    Assert(Request(port,pin,client,"POST /v1/mail?folder=inbox HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("400 Error"),"POST");
+    Assert(reads==0,"write request reached mailbox");
+    Assert(Request(port,pin,client,"POST /v1/reply/prepare HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 22\r\n\r\nentryId=AA&body=hello!").Contains("403 Error"),"reply capability must be off by default");
+    Assert(reads==0,"disabled reply reached read handler");
+    Assert(Request(port,pin,client,"GET /v1/mail?folder=sent HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK"),"paired read");
+    Assert(reads==1,"read count");
+    Assert(Request(port,pin,client,"GET /v1/mail?folder=inbox HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK"),"inbox read");
+    Assert(reads==2,"read count");
+   }
+  }
+  string ledger=Path.Combine(Path.GetTempPath(),"reply-tls-test-"+Guid.NewGuid().ToString("N"));
+  try
+  {
+   using(var client=Cert("reply-reader",true))
+   using(var other=Cert("not-reader",true))
+   {
+    var serverCert=Cert("reply-server",false);
+    int submits=0;
+    string submittedBody=null;
+    var replyService=new MailReplyService(ledger,(id,mode)=>new ReplyTarget(id,"reply@example.invalid","RE: message","sender@example.invalid",cc:mode=="all"?"team@example.invalid":"",mode:mode),
+       (target,body)=>{submits++;submittedBody=body;});
+    using(var server=new MailApiServer(IPAddress.Loopback,0,IPAddress.Loopback,MailApiServer.Fingerprint(client),serverCert,null,
+       req=>new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder},replyService))
+    {
+     server.Start();var port=server.Port;var pin=server.ServerPin;
+     Assert(Post(port,pin,client,"/v1/reply/prepare","entryId=AA&body=test").Contains("403 Error"),"reply disabled by default");
+     server.SetReplyEnabled(true);
+     var health=Request(port,pin,client,"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+     Assert(health.Contains("safe_bold")&&health.Contains("replyModes")&&health.Contains("single")&&health.Contains("omit_regular")&&health.Contains("omit_unresolved"),"advertise new reply modes");
+     Assert(Rejected(port,pin,other),"wrong client denied even after reply enabled");
+     var preview=Post(port,pin,client,"/v1/reply/prepare","entryId=AA&body=test%0Atext");
+     Assert(preview.Contains("200 OK")&&preview.Contains("reply@example.invalid")&&preview.Contains("sender@example.invalid")&&preview.Contains("team@example.invalid")&&preview.Contains("\"omittedAttachmentCount\":0")&&preview.Contains("\"omittedUnresolvedImageCount\":0")&&submits==0,"TLS preview no send");
+     var id=Regex.Match(preview,"\"draftId\":\"([a-f0-9]{32})\"").Groups[1].Value;
+     Assert(id.Length==32,"preview id");
+     Assert(Post(port,pin,client,"/v1/reply/send","draftId="+id+"&to=arbitrary").Contains("409 Error")&&submits==0,"cannot override recipient");
+     Assert(Post(port,pin,client,"/v1/reply/send","draftId="+id).Contains("200 OK")&&submits==1&&submittedBody=="test\ntext","submit exact reviewed draft");
+     Assert(Post(port,pin,client,"/v1/reply/send","draftId="+id).Contains("409 Error")&&submits==1,"replay no duplicate");
+     var rich=Post(port,pin,client,"/v1/reply/prepare","entryId=AB&body=%2A%2Ahello%2A%2A&replyMode=all");
+     Assert(rich.Contains("200 OK")&&rich.Contains("draftHtml")&&rich.Contains("strong")&&rich.Contains("team@example.invalid")&&submits==1,"rich ReplyAll preview not sent");
+     var single=Post(port,pin,client,"/v1/reply/prepare","entryId=AC&body=hello&replyMode=single");
+     Assert(single.Contains("200 OK")&&single.Contains("\"replyMode\":\"single\"")&&!single.Contains("team@example.invalid"),"explicit native single reply");
+     server.SetReplyEnabled(false);
+     Assert(Post(port,pin,client,"/v1/reply/prepare","entryId=AB&body=test").Contains("403 Error"),"disabled reply route");
+     Assert(Request(port,pin,client,"GET /v1/mail?folder=inbox HTTP/1.1\r\nHost: localhost\r\n\r\n").Contains("200 OK"),"read-only still working");
+    }
+   }
+  }
+  finally{if(Directory.Exists(ledger))Directory.Delete(ledger,true);}
+  Console.WriteLine("TLS pairing, rejection, read-only dispatch, reply preview and single-submit checks passed");
+ }
+}

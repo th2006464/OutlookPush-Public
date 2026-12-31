@@ -1,0 +1,776 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using OutlookPush.Configuration;
+using OutlookPush.Outlook;
+using OutlookPush.Push;
+using OutlookPush.Services;
+using OutlookPush.UI;
+using WinTimer = System.Windows.Forms.Timer;
+
+namespace OutlookPush
+{
+    /// <summary>
+    /// 托盘宿主上下文。程序不显示主窗口，只驻留托盘。
+    /// </summary>
+    public sealed class MainContext : ApplicationContext
+    {
+        private volatile AppConfig _config;
+        private readonly PushDeliveryGate _pushGate;
+        private readonly DeduplicationService _dedupe;
+        private readonly OutlookMonitor _monitor;
+        private readonly PushPlusClient _pusher;
+
+        private readonly NotifyIcon _tray;
+        private readonly ContextMenuStrip _menu;
+        private readonly ToolStripMenuItem _mStatusOutlook;
+        private readonly ToolStripMenuItem _mStatusPush;
+        private readonly ToolStripMenuItem _mPushEnabled;
+        private readonly ToolStripMenuItem _mTestPush;
+        private readonly ToolStripMenuItem _mAutoStart;
+        private readonly WinTimer _housekeepingTimer;
+        private MailApi.MailApiServer _mailApi;
+        private MailApi.MailApiPairing _activePairing;
+        private ToolStripMenuItem _mMailApi;
+        private ToolStripMenuItem _mMailReply;
+        private ToolStripMenuItem _mCheckUpdates;
+        private bool _checkingUpdates;
+        private UpgradeLease _upgradeLease;
+
+        private SettingsForm _settingsForm;
+        private bool _primingBaseline;
+        private bool _needBaseline;
+
+        public MainContext()
+        {
+            ConfigManager.EnsureDirectories();
+
+            _config = ConfigManager.Load();
+            _pushGate = new PushDeliveryGate(_config);
+
+            // 首次运行落一份默认配置，方便用户直接找到文件查看/编辑
+            try
+            {
+                if (!File.Exists(ConfigManager.ConfigFilePath))
+                {
+                    ConfigManager.Save(_config);
+                    LogService.Info("已生成默认配置文件：" + ConfigManager.ConfigFilePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("生成默认配置文件失败。", ex);
+            }
+
+            _dedupe = DeduplicationService.Load();
+            _needBaseline = !_dedupe.Initialized;
+
+            LogService.Configure(_config.SaveLog, _config.LogRetentionDays, ConfigManager.LogDir);
+            LogService.Info("Application started (v" + AppInfo.Version + ")");
+
+            _pusher = new PushPlusClient();
+
+            _monitor = new OutlookMonitor(() => _config);
+            _monitor.MailReceived += OnMailReceived;
+            _monitor.StateChanged += OnMonitorStateChanged;
+            _monitor.CatchUpStarted += OnCatchUpStarted;
+            _monitor.CatchUpFinished += OnCatchUpFinished;
+
+            if (_dedupe.LastMailTime != DateTime.MinValue)
+                LogService.Info("上次收到邮件：" + _dedupe.LastMailTime.ToString("yyyy-MM-dd HH:mm:ss"));
+
+            #region 托盘
+
+            _tray = new NotifyIcon();
+            try { _tray.Icon = AppIcon.Load(); }
+            catch { _tray.Icon = SystemIcons.Application; }
+            _tray.Text = "Outlook Push v" + AppInfo.Version;
+            _tray.Visible = true;
+            _tray.DoubleClick += (s, e) => OpenSettings();
+            _tray.BalloonTipTitle = "Outlook Push v" + AppInfo.Version;
+
+            _menu = new ContextMenuStrip { ShowCheckMargin = true, ShowImageMargin = false };
+
+            var title = new ToolStripMenuItem("Outlook Push v" + AppInfo.Version) { Enabled = false };
+            title.Font = new System.Drawing.Font(title.Font, System.Drawing.FontStyle.Bold);
+            _menu.Items.Add(title);
+            _menu.Items.Add(new ToolStripSeparator());
+
+            _mStatusOutlook = new ToolStripMenuItem("○ Outlook：未连接") { Enabled = false };
+            _mStatusPush = new ToolStripMenuItem("○ PushPlus：未配置") { Enabled = false };
+            _menu.Items.Add(_mStatusOutlook);
+            _menu.Items.Add(_mStatusPush);
+
+            _menu.Items.Add(MenuItem("打开设置", (s, e) => OpenSettings()));
+            _mPushEnabled = MenuItem("启用消息推送", (s, e) => TogglePushNotifications());
+            _mPushEnabled.CheckOnClick = false;
+            _menu.Items.Add(_mPushEnabled);
+            _mTestPush = MenuItem("测试 PushPlus", (s, e) => TestPush());
+            _menu.Items.Add(_mTestPush);
+            _menu.Items.Add(MenuItem("重新连接 Outlook", (s, e) =>
+            {
+                LogService.Info("用户手动请求重新连接 Outlook");
+                _monitor.Reconnect();
+            }));
+            _menu.Items.Add(MenuItem("查看日志", (s, e) => OpenLogFolder()));
+            _mMailApi = MenuItem("邮件只读接口", (s,e) => ToggleMailApi());
+            _mMailApi.CheckOnClick = false;
+            _menu.Items.Add(_mMailApi);
+            _mMailReply = MenuItem("远程邮件回复",(s,e)=>ToggleMailReply());
+            _mMailReply.CheckOnClick = false;
+            _menu.Items.Add(_mMailReply);
+            _menu.Items.Add(MenuItem("查看邮件接口连接信息", (s,e) => ShowMailApiInfo()));
+            _mCheckUpdates = MenuItem("检查更新", async (s,e)=> await CheckUpdatesAsync());
+            _menu.Items.Add(_mCheckUpdates);
+
+
+            _menu.Items.Add(new ToolStripSeparator());
+
+            _mAutoStart = new ToolStripMenuItem("开机自动启动") { CheckOnClick = false };
+            _mAutoStart.Click += OnAutoStartClick;
+            _menu.Items.Add(_mAutoStart);
+
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(MenuItem("退出", (s, e) => ExitApplication()));
+
+            _tray.ContextMenuStrip = _menu;
+            _menu.Opening += OnMenuOpening;
+
+            #endregion
+
+            _housekeepingTimer = new WinTimer();
+            _housekeepingTimer.Interval = 15000;
+            _housekeepingTimer.Tick += OnHousekeeping;
+            _housekeepingTimer.Start();
+
+            RefreshMenu();
+
+            if (_config.AutoStart)
+            {
+                // 保证注册表项与当前 EXE 路径一致（例如程序被移动过）
+                AutoStartService.SetEnabled(true);
+            }
+
+            Application.ApplicationExit += OnApplicationExit;
+
+            _monitor.Start();
+
+            if (_config.PushEnabled && !_config.HasToken)
+                LogService.Warn("PushPlus Token 未配置，请打开设置填写。");
+        }
+
+        #region 邮件处理
+
+        private void OnMailReceived(object sender, MailInfo mail)
+        {
+            try
+            {
+                if (mail == null) return;
+
+                if (_primingBaseline)
+                {
+                    // 首次运行的基线补查：只登记不推送，避免一启动就狂推历史邮件
+                    _dedupe.MarkProcessed(mail.EntryId);
+                    return;
+                }
+
+                if (_dedupe.IsDuplicate(mail.EntryId))
+                {
+                    LogService.Info("跳过已处理邮件：" + Shorten(mail.Subject, 40));
+                    return;
+                }
+
+                _dedupe.MarkProcessed(mail.EntryId);
+                _dedupe.LastMailTime = mail.ReceivedTime;
+
+                PushAsync(mail);
+            }
+            catch (Exception ex)
+            {
+                // 任何单封邮件的处理异常都不能影响整体
+                LogService.Error("处理新邮件时发生异常。", ex);
+            }
+        }
+
+        private void PushAsync(MailInfo mail)
+        {
+            AppConfig settings;
+            CancellationToken cancellationToken;
+            // Dedupe is recorded before this check: paused mail remains processed.
+            if (!_pushGate.TryAcquire(mail.ReceivedTime, out settings, out cancellationToken)) return;
+
+            string token = settings.PushPlusToken;
+            string topic = settings.TopicCode;
+
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                LogService.Warn("未推送：PushPlus Token 未配置。");
+                return;
+            }
+
+            string title;
+            string content;
+            try
+            {
+                title = PushPlusClient.BuildTitle(mail, settings);
+                content = PushPlusClient.BuildContent(mail, settings);
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("构造推送内容失败。", ex);
+                return;
+            }
+
+            var client = _pusher;
+
+            // 完全异步：不阻塞 Outlook COM 事件线程
+            Task.Run(async () =>
+            {
+                try
+                {
+                    if (cancellationToken.IsCancellationRequested) return;
+                    var result = await client.SendAsync(token, title, content, topic, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (cancellationToken.IsCancellationRequested) return;
+
+                    if (result.Success)
+                    {
+                        LogService.Info("PushPlus success: " + Shorten(mail.Subject, 60));
+                    }
+                    else
+                    {
+                        LogService.Error("PushPlus failed: " + result.Message
+                            + " | 邮件：" + Shorten(mail.Subject, 40));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogService.Error("推送任务异常。", ex);
+                }
+            });
+        }
+
+        #endregion
+
+        #region 补查基线
+
+        private void OnCatchUpStarted(object sender, EventArgs e)
+        {
+            if (_needBaseline) _primingBaseline = true;
+        }
+
+        private void OnCatchUpFinished(object sender, EventArgs e)
+        {
+            if (!_primingBaseline) return;
+
+            _primingBaseline = false;
+            _needBaseline = false;
+            _dedupe.MarkInitialized();
+            LogService.Info("首次运行基线已建立。");
+        }
+
+        #endregion
+
+        #region 配置应用
+
+        private void ApplyConfig(AppConfig config)
+        {
+            _config = _pushGate.Apply(config, DateTime.UtcNow);
+            ConfigManager.Save(_config);
+
+            LogService.Configure(_config.SaveLog, _config.LogRetentionDays, ConfigManager.LogDir);
+            AutoStartService.SetEnabled(_config.AutoStart);
+
+            // 守护开关：重新启用时立即拉起（若未运行）；禁用时无需杀进程，
+            // 守护进程会在其下一轮 30 秒探测中读到新配置并自行退出。
+            if (_config.GuardEnabled) Program.EnsureGuardRunning();
+
+            _dedupe.LastMailTime = _monitor.LastMailTime > _dedupe.LastMailTime
+                ? _monitor.LastMailTime
+                : _dedupe.LastMailTime;
+
+            LogService.Info("配置已保存并生效。");
+            RefreshMenu();
+        }
+
+        #endregion
+
+        #region 托盘菜单
+
+        private static ToolStripMenuItem MenuItem(string text, EventHandler onClick)
+        {
+            var item = new ToolStripMenuItem(text);
+            if (onClick != null) item.Click += onClick;
+            return item;
+        }
+
+        private void OnMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
+        {
+            RefreshMenu();
+        }
+
+        private void RefreshMenu()
+        {
+            try
+            {
+                bool connected = _monitor != null && _monitor.State == MonitorState.Connected;
+                _mStatusOutlook.Text = (connected ? "● " : "○ ") + "Outlook："
+                    + DescribeState(_monitor == null ? MonitorState.Disconnected : _monitor.State);
+
+                bool pushEnabled = _config != null && _config.PushEnabled;
+                bool hasToken = _config != null && _config.HasToken;
+                _mStatusPush.Text = !pushEnabled ? "○ PushPlus：已关闭"
+                    : (hasToken ? "● PushPlus：已启用" : "○ PushPlus：未配置");
+                _mPushEnabled.Checked = pushEnabled;
+                _mTestPush.Enabled = pushEnabled;
+
+                RefreshMailMenu();
+                _mAutoStart.Checked = _config != null && _config.AutoStart;
+                _mAutoStart.CheckState = _mAutoStart.Checked ? CheckState.Checked : CheckState.Unchecked;
+
+                _tray.Text = "Outlook Push v" + AppInfo.Version + "\r\nOutlook："
+                    + DescribeState(_monitor == null ? MonitorState.Disconnected : _monitor.State);
+            }
+            catch
+            {
+            }
+        }
+
+        private static string DescribeState(MonitorState state)
+        {
+            switch (state)
+            {
+                case MonitorState.Connected: return "已连接";
+                case MonitorState.Connecting: return "连接中";
+                default: return "未连接";
+            }
+        }
+
+        private void OnMonitorStateChanged(object sender, MonitorState state)
+        {
+            try
+            {
+                RefreshMenu();
+                if (_settingsForm != null && _settingsForm.Visible)
+                    _settingsForm.RefreshOutlookStatus();
+
+                if (state == MonitorState.Disconnected)
+                    LogService.Warn("Outlook 已断开，将在后台自动重连。");
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnAutoStartClick(object sender, EventArgs e)
+        {
+            try
+            {
+                bool enable = !_config.AutoStart;
+                if (AutoStartService.SetEnabled(enable))
+                {
+                    _config.AutoStart = enable;
+                    ConfigManager.Save(_config);
+                    LogService.Info("开机自动启动已" + (enable ? "开启" : "关闭") + "。");
+                }
+                else
+                {
+                    MessageBox.Show("修改开机启动失败，请检查注册表权限。", "Outlook Push",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                RefreshMenu();
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("切换开机启动失败。", ex);
+            }
+        }
+
+        private void TogglePushNotifications()
+        {
+            try
+            {
+                var updated = _config.Clone();
+                updated.PushEnabled = !updated.PushEnabled;
+                _config = _pushGate.Apply(updated, DateTime.UtcNow);
+                ConfigManager.Save(_config);
+                if (_settingsForm != null && _settingsForm.Visible)
+                    _settingsForm.UpdatePushEnabled(_config.PushEnabled);
+                LogService.Info("消息推送已" + (_config.PushEnabled ? "开启" : "关闭") + "。");
+                RefreshMenu();
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("切换消息推送失败。", ex);
+            }
+        }
+
+        private void OpenSettings()
+        {
+            try
+            {
+                if (_settingsForm != null && _settingsForm.Visible)
+                {
+                    _settingsForm.BringToFront();
+                    _settingsForm.Activate();
+                    return;
+                }
+
+                if (_settingsForm != null)
+                {
+                    try { _settingsForm.Dispose(); } catch { }
+                    _settingsForm = null;
+                }
+
+                var working = _config.Clone();
+                _settingsForm = new SettingsForm(
+                    working,
+                    _monitor,
+                    () => _dedupe.LastMailTime,
+                    ApplyConfig,
+                    TestPush,
+                    async ()=>await CheckUpdatesAsync());
+
+                _settingsForm.FormClosed += (s, e) => { _settingsForm = null; };
+                _settingsForm.Show();
+                _settingsForm.Activate();
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("打开设置界面失败。", ex);
+            }
+        }
+
+        #endregion
+
+        #region 测试推送 / 日志
+
+        private void TestPush()
+        {
+            AppConfig settings;
+            CancellationToken cancellationToken;
+            if (!_pushGate.TryAcquire(null, out settings, out cancellationToken))
+            {
+                MessageBox.Show("消息推送已关闭，请先启用并保存设置。", "Outlook Push",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!settings.HasToken)
+            {
+                MessageBox.Show("请先填写 PushPlus Token。", "Outlook Push",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            LogService.Info("发送 PushPlus 测试推送");
+
+            string token = settings.PushPlusToken;
+            string topic = settings.TopicCode;
+            var client = _pusher;
+
+            Task.Run(async () =>
+            {
+                if (cancellationToken.IsCancellationRequested) return;
+                var result = await client.SendAsync(
+                        token,
+                        "Outlook Push 测试",
+                        "✅ Outlook Push 连通正常。<br><br>时间："
+                        + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                        topic,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested) return;
+
+                LogService.Info(result.Success ? "PushPlus 测试推送成功" : "PushPlus 测试推送失败：" + result.Message);
+
+                try
+                {
+                    _tray.ShowBalloonTip(4000,
+                        "Outlook Push",
+                        result.Success ? "测试推送已发送，请查看手机。" : "测试推送失败：" + result.Message,
+                        result.Success ? ToolTipIcon.Info : ToolTipIcon.Error);
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private static void OpenLogFolder()
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(ConfigManager.LogDir);
+                Process.Start(new ProcessStartInfo("explorer.exe", ConfigManager.LogDir) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("打开日志目录失败。", ex);
+            }
+        }
+
+        #endregion
+
+        private void RefreshMailMenu()
+        {
+            // A check mark represents the actual state, not the last click.
+            // A canceled authorization or failed listener must never be checked.
+            if (_mMailApi != null) _mMailApi.Checked = _mailApi != null;
+            if (_mMailReply != null) _mMailReply.Checked = _mailApi != null && _mailApi.ReplyEnabled;
+        }
+
+        private async Task CheckUpdatesAsync()
+        {
+            if(_checkingUpdates)return;
+            _checkingUpdates=true;
+            _mCheckUpdates.Enabled=false;
+            try
+            {
+                var local=await Task.Run(()=>LocalUpdateCoordinator.CheckLocal(AppInfo.Version));
+                if(local.Status==LocalUpdateStatus.Current)
+                {
+                    MessageBox.Show("当前版本：v"+AppInfo.Version+"\r\n本地签名发布版：v"+local.Manifest.Version+"\r\n当前版本不低于已验证发布版。","检查更新",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return;
+                }
+                if(local.Status==LocalUpdateStatus.Newer)
+                {
+                    if(!ConfirmUpgrade(local.Manifest))return;
+                    try
+                    {
+                        _upgradeLease=await Task.Run(()=>LocalUpdateCoordinator.Begin(local));
+                        _upgradeLease.Commit();
+                        // Keep gate handle alive until this process has exited;
+                        // helper already has its own gate handle and is ready.
+                        ExitApplication();
+                    }
+                    catch(Exception ex)
+                    {
+                        if(_upgradeLease!=null){_upgradeLease.Dispose();_upgradeLease=null;}
+                        Program.ResumeGuardAfterUpdate();
+                        MessageBox.Show(LocalUpdateCoordinator.Friendly(ex),"立即升级未完成",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                    }
+                    return;
+                }
+                if(local.Status==LocalUpdateStatus.Rejected)
+                {
+                    if(MessageBox.Show("本地更新包验证失败，不会安装。\r\n"+local.Message+"\r\n\r\n是否打开官方发布页面？","检查更新",MessageBoxButtons.YesNo,MessageBoxIcon.Warning)==DialogResult.Yes)
+                        Process.Start(new ProcessStartInfo(ReleaseUpdateCheck.ReleasesUrl){UseShellExecute=true});
+                    return;
+                }
+                var result=await ReleaseUpdateCheck.CheckAsync(AppInfo.Version);
+                string installed="当前版本：v"+AppInfo.Version;
+                if(result.Status==UpdateStatus.Current)
+                {
+                    MessageBox.Show(installed+"\r\n最新正式版：v"+result.Latest+"\r\n当前版本不低于已发布版本。","检查更新",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    return;
+                }
+                string message;
+                if(result.Status==UpdateStatus.UpdateAvailable)
+                    message=installed+"\r\n发现新版本：v"+result.Latest;
+                else if(result.Status==UpdateStatus.AccessRequired)
+                    message=installed+"\r\nGitHub 暂时拒绝匿名读取；请在浏览器中检查公开发布页。";
+                else
+                    message=installed+"\r\n暂时无法读取 GitHub 版本信息，未确认是否有更新。";
+                message+="\r\n\r\n本地签名更新目录尚未提供更新包，暂不可一键升级。是否打开官方发布页面？若需手动升级，请先关闭守护进程并退出旧版。";
+                if(MessageBox.Show(message,"检查更新",MessageBoxButtons.YesNo,MessageBoxIcon.Information)==DialogResult.Yes)
+                    Process.Start(new ProcessStartInfo(result.ReleasesUrl){UseShellExecute=true});
+            }
+            catch(Exception)
+            {
+                MessageBox.Show("暂时无法检查更新或打开发布页面。请尝试访问 GitHub 的 OutlookPush Releases。","检查更新",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                _checkingUpdates=false;
+                if(_mCheckUpdates!=null&&!_mCheckUpdates.IsDisposed)_mCheckUpdates.Enabled=true;
+            }
+        }
+
+        private bool ConfirmUpgrade(SignedUpdateManifest manifest)
+        {
+            using(var form=new Form{Text="OutlookPush · 立即升级",StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,
+                MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.Dpi,ClientSize=new Size(410,190)})
+            {
+                var label=new Label{Text="当前版本：v"+AppInfo.Version+"\r\n已验证新版：v"+manifest.Version+"\r\n\r\n升级将自动退出并重启程序，保留已保存配置和旧版备份。\r\n请确认已保存设置；重启后邮件权限默认关闭。",
+                    AutoSize=false,Location=new Point(14,14),Size=new Size(380,120)};
+                var install=new Button{Text="立即升级",Location=new Point(208,145),Size=new Size(92,32),DialogResult=DialogResult.Yes};
+                var cancel=new Button{Text="取消",Location=new Point(310,145),Size=new Size(82,32),DialogResult=DialogResult.No};
+                form.Controls.Add(label);form.Controls.Add(install);form.Controls.Add(cancel);form.AcceptButton=install;form.CancelButton=cancel;
+                return form.ShowDialog()==DialogResult.Yes;
+            }
+        }
+
+        private void ToggleMailApi()
+        {
+            if (_mailApi != null)
+            {
+                _mailApi.SetReplyEnabled(false); _mailApi.Dispose(); _mailApi = null; _activePairing = null;
+                RefreshMailMenu();
+                return;
+            }
+
+            // The deliberate tray click is the authorization for this read-only
+            // session. Reply still requires its own independent authorization.
+            MailApi.MailApiServer server = null;
+            System.Security.Cryptography.X509Certificates.X509Certificate2 cert = null;
+            try
+            {
+                var pairing = MailApi.MailApiPairing.Load(Path.Combine(ConfigManager.AppDataDir,"mail-api-pairing.json"));
+                cert = MailApi.MailApiServer.CreateServerCertificate();
+                server = new MailApi.MailApiServer(
+                    System.Net.IPAddress.Parse(pairing.BindAddress), pairing.Port,
+                    System.Net.IPAddress.Parse(pairing.ReaderAddress), pairing.ReaderCertificateSha256,
+                    cert, SynchronizationContext.Current, _monitor.QueryReadOnly,
+                    new MailApi.MailReplyService(Path.Combine(ConfigManager.AppDataDir,"reply-attempts"),_monitor.InspectReply,_monitor.SubmitReply));
+                cert=null; // the listener now owns this handle
+                if (SynchronizationContext.Current == null)
+                    throw new InvalidOperationException("Outlook UI context unavailable");
+                server.Start();
+                _mailApi = server;
+                _activePairing = pairing;
+                RefreshMailMenu();
+                ShowMailApiInfo();
+            }
+            catch(Exception)
+            {
+                if(server!=null)server.Dispose();
+                if(cert!=null)cert.Dispose();
+                if(ReferenceEquals(_mailApi,server)){_mailApi=null;_activePairing=null;}
+                RefreshMailMenu();
+                MessageBox.Show("无法启动邮件接口。请按 AI 接入文档配置本地 mail-api-pairing.json，确认本机 IPv4、读取设备地址、证书指纹与端口有效。",
+                    "邮件接口",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
+        }
+
+        private void ToggleMailReply()
+        {
+            if(_mailApi==null)
+            {
+                MessageBox.Show("请先开启邮件只读接口。","远程邮件回复");
+                return;
+            }
+            if(_mailApi.ReplyEnabled)
+            {
+                _mailApi.SetReplyEnabled(false);
+                RefreshMailMenu();
+                return;
+            }
+            if(MessageBox.Show("允许已配对设备通过 Outlook 回复默认收件箱内的原邮件？默认回复全部，须逐封由配对客户端展示实际发件账号、收件人、抄送和草稿并取得你的确认。回复默认不包含原邮件普通附件；无法任意新建邮件、增加收件人或发送新附件。此权限在关闭接口或退出程序时失效。","远程邮件回复授权",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
+            _mailApi.SetReplyEnabled(true);
+            RefreshMailMenu();
+        }
+
+        private void ShowMailApiInfo()
+        {
+            if (_mailApi == null || _activePairing == null) {
+                MessageBox.Show("请先在托盘开启邮件只读接口。","邮件接口");
+                return;
+            }
+            var pairing = _activePairing;
+            string text = "地址: https://" + pairing.BindAddress + ":" + pairing.Port +
+                "\r\n读取设备: " + pairing.ReaderAddress + "\r\n服务器证书 SHA256 指纹: " + _mailApi.ServerPin +
+                "\r\n远程回复: " + (_mailApi.ReplyEnabled ? "已开启" : "关闭");
+            using (var form = new Form { Text = "邮件接口连接信息", Width=620,Height=220,StartPosition=FormStartPosition.CenterScreen,ShowInTaskbar=false })
+            {
+                var box = new TextBox { Multiline=true,ReadOnly=true,Dock=DockStyle.Fill,Text=text,ScrollBars=ScrollBars.Vertical };
+                var button = new Button { Text="复制连接信息",Dock=DockStyle.Bottom,Height=34 };
+                button.Click += (s,e) => { try { Clipboard.SetText(text);button.Text="已复制"; } catch{} };
+                form.Controls.Add(box); form.Controls.Add(button);form.ShowDialog();
+            }
+        }
+
+        #region 生命周期
+
+        private void OnHousekeeping(object sender, EventArgs e)
+        {
+            try { _dedupe.TickFlush(); }
+            catch (Exception ex) { LogService.Error("维护任务异常。", ex); }
+        }
+
+        private void OnApplicationExit(object sender, EventArgs e)
+        {
+            Shutdown();
+        }
+
+        public void ExitApplication()
+        {
+            Shutdown();
+            Application.Exit();
+        }
+
+        private void Shutdown()
+        {
+            try { if (_mailApi != null) { _mailApi.Dispose(); _mailApi = null; } } catch {}
+            try
+            {
+                if (_housekeepingTimer != null)
+                {
+                    _housekeepingTimer.Stop();
+                    _housekeepingTimer.Dispose();
+                }
+            }
+            catch { }
+
+            try { _dedupe.Flush(); } catch { }
+
+            try
+            {
+                if (_settingsForm != null)
+                {
+                    _settingsForm.Close();
+                    _settingsForm.Dispose();
+                    _settingsForm = null;
+                }
+            }
+            catch { }
+
+            try
+            {
+                if (_tray != null)
+                {
+                    _tray.Visible = false;
+                    _tray.Dispose();
+                }
+            }
+            catch { }
+
+            try { if (_monitor != null) _monitor.Dispose(); } catch { }
+            try { if (_pushGate != null) _pushGate.Dispose(); } catch { }
+            try { if (_pusher != null) _pusher.Dispose(); } catch { }
+
+            LogService.Info("Application exited");
+        }
+
+        #endregion
+
+        private static string Shorten(string text, int max)
+        {
+            if (string.IsNullOrEmpty(text)) return string.Empty;
+            return text.Length <= max ? text : text.Substring(0, max) + "…";
+        }
+    }
+
+    public static class AppInfo
+    {
+        public static string Version
+        {
+            get
+            {
+                try
+                {
+                    var asm = System.Reflection.Assembly.GetExecutingAssembly();
+                    return asm.GetName().Version.ToString();
+                }
+                catch
+                {
+                    return "1.0.0.0";
+                }
+            }
+        }
+    }
+}

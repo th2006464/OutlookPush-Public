@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace OutlookPush.MailApi
+{
+    internal sealed class ReplyTarget
+    {
+        public readonly string EntryId, To, Cc, Subject, From, QuoteDigest, Mode, OmissionDigest, MissingImageDigest;
+        public readonly int OmittedAttachmentCount,OmittedUnresolvedImageCount;
+        public readonly bool NativeHtml;
+        public readonly bool? HasReplySignature;
+        public ReplyTarget(string entryId,string to,string subject,string from,string quoteDigest="",string cc="",string mode="all",bool nativeHtml=false,bool? hasReplySignature=null,int omittedAttachmentCount=0,string omissionDigest="",int omittedUnresolvedImageCount=0,string missingImageDigest="")
+        {EntryId=entryId;To=to;Cc=cc;Subject=subject;From=from;QuoteDigest=quoteDigest;Mode=mode;NativeHtml=nativeHtml;HasReplySignature=hasReplySignature;OmittedAttachmentCount=omittedAttachmentCount;OmissionDigest=omissionDigest;OmittedUnresolvedImageCount=omittedUnresolvedImageCount;MissingImageDigest=missingImageDigest;}
+        public bool SameAs(ReplyTarget other)
+        {return other!=null&&EntryId==other.EntryId&&To==other.To&&Cc==other.Cc&&Subject==other.Subject&&From==other.From&&QuoteDigest==other.QuoteDigest&&Mode==other.Mode&&NativeHtml==other.NativeHtml&&HasReplySignature==other.HasReplySignature&&OmittedAttachmentCount==other.OmittedAttachmentCount&&OmissionDigest==other.OmissionDigest&&OmittedUnresolvedImageCount==other.OmittedUnresolvedImageCount&&MissingImageDigest==other.MissingImageDigest;}
+    }
+    // Invoked exclusively on the Outlook STA. The paired client must first show
+    // the user the returned exact draft and get explicit authorization to send.
+    // Native ReplyAll/Reply only; no arbitrary recipient, file, header, raw HTML, or new-message API.
+    internal sealed class MailReplyService
+    {
+        private sealed class Draft
+        {
+            public ReplyTarget Target;
+            public string Body;
+            public DateTime Expires;
+        }
+        private readonly Dictionary<string,Draft> _pending=new Dictionary<string,Draft>(StringComparer.Ordinal);
+        private readonly string _ledger;
+        private readonly Func<string,string,ReplyTarget> _lookup;
+        private readonly Action<ReplyTarget,string> _send;
+        private volatile bool _enabled;
+        public bool Enabled {get{return _enabled;}}
+        public MailReplyService(string ledger,Func<string,string,ReplyTarget> lookup,Action<ReplyTarget,string> send)
+        { _ledger=ledger;_lookup=lookup;_send=send; }
+        public void SetEnabled(bool enabled)
+        {
+            if(Enabled==enabled)return;
+            _enabled=enabled;
+            _pending.Clear();
+        }
+        public MailQueryResult Handle(string action,string form)
+        {
+            if(!Enabled)return MailQueryResult.Fail("reply_disabled");
+            Dictionary<string,string> values;
+            if(!TryDecode(form,out values))return MailQueryResult.Fail("invalid_reply_request");
+            foreach(var key in _pending.Where(pair=>pair.Value.Expires<=DateTime.UtcNow).Select(pair=>pair.Key).ToList())
+                _pending.Remove(key);
+            if(action=="prepare")
+            {
+                string id,body,mode;
+                if(!values.TryGetValue("replyMode",out mode))mode="all";
+                if((values.Count!=2&&values.Count!=3)||(mode!="all"&&mode!="single")||
+                    (values.Count==3&&!values.ContainsKey("replyMode"))||!values.TryGetValue("entryId",out id)||!values.TryGetValue("body",out body)||
+                    id.Length>1024||!Regex.IsMatch(id,@"\A(?:[A-Fa-f0-9]{2})+\z")||
+                    string.IsNullOrWhiteSpace(body)||body.Length>12000||
+                    body.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t'))
+                    return MailQueryResult.Fail("invalid_reply_request");
+                if(_pending.Count>=20)return MailQueryResult.Fail("too_many_pending_replies");
+                body=ReplyFormatting.Normalize(body);
+                ReplyTarget target;
+                try{target=_lookup(id.ToUpperInvariant(),mode);}
+                catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
+                catch(Exception){return MailQueryResult.Fail("source_or_recipient_unavailable");}
+                if(target==null||string.IsNullOrEmpty(target.To)||target.To.Length>32000||target.Cc==null||target.Cc.Length>32000||target.Mode!=mode||target.Subject==null||target.Subject.Length>500||string.IsNullOrEmpty(target.From)||target.From.Length>320)
+                    return MailQueryResult.Fail("source_or_recipient_unavailable");
+                string token=Guid.NewGuid().ToString("N");
+                _pending[token]=new Draft{Target=target,Body=body,Expires=DateTime.UtcNow.AddMinutes(30)};
+                var rendered=ReplyFormatting.Render(body);
+                bool html=target.NativeHtml||rendered.HasBold;
+                return new MailQueryResult{Ok=true,Connected=true,DraftId=token,To=target.To,Cc=target.Cc,Subject=target.Subject,From=target.From,DraftBody=body,
+                    ReplyMode=mode,DraftFormat=html?"html":"plain",DraftHtml=html?rendered.Html:null,DraftPlainText=rendered.VisibleText,
+                    HasReplySignature=target.HasReplySignature,OmittedAttachmentCount=target.OmittedAttachmentCount,OmittedUnresolvedImageCount=target.OmittedUnresolvedImageCount,SendState="prepared"};
+            }
+            if(action!="send")return MailQueryResult.Fail("invalid_reply_request");
+            string draftId;
+            Draft draft;
+            if(values.Count!=1||!values.TryGetValue("draftId",out draftId)||!Regex.IsMatch(draftId,@"\A[a-f0-9]{32}\z")||
+                !_pending.TryGetValue(draftId,out draft))
+                return MailQueryResult.Fail("preview_missing_or_expired");
+            _pending.Remove(draftId);
+            ReplyTarget fresh;
+            try{fresh=_lookup(draft.Target.EntryId,draft.Target.Mode);}
+            catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
+            catch(Exception){return MailQueryResult.Fail("source_or_recipient_unavailable");}
+            if(!Enabled)return MailQueryResult.Fail("reply_disabled");
+            if(!draft.Target.SameAs(fresh))return MailQueryResult.Fail("source_or_recipient_changed");
+            // Keep only opaque hashes and attempt status/date, never plaintext
+            // recipients/subjects/IDs/bodies. CreateNew and Flush(true) precede
+            // any possible Outlook send, so uncertain attempts are not retried.
+            // Treat formatting-only edits as the same visible message. Also
+            // recognize a legacy v1.0.7/v1.0.8 raw-body attempt marker.
+            string digest=AttemptDigest(draft.Target.EntryId,ReplyFormatting.Render(draft.Body).VisibleText);
+            string legacy=AttemptDigest(draft.Target.EntryId,draft.Body);
+            string record=Path.Combine(_ledger,digest+".attempt");
+            try
+            {
+                Directory.CreateDirectory(_ledger);
+                if(legacy!=digest&&File.Exists(Path.Combine(_ledger,legacy+".attempt")))
+                    return MailQueryResult.Fail("duplicate_or_previous_attempt");
+                using(var file=new FileStream(record,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                {
+                    byte[] marker=Encoding.ASCII.GetBytes(DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture)+" attempted\n");
+                    file.Write(marker,0,marker.Length);file.Flush(true);
+                }
+            }
+            catch(IOException){return MailQueryResult.Fail(File.Exists(record)?"duplicate_or_previous_attempt":"audit_unavailable");}
+            catch(Exception){return MailQueryResult.Fail("audit_unavailable");}
+            try
+            {
+                _send(fresh,draft.Body);
+            }
+            catch(ReplyFailure ex)
+            {
+                AppendStatus(record,"unknown");
+                return new MailQueryResult{Ok=false,Error="send_outcome_unknown",SendState="unknown",Diagnostic=ex.Diagnostic==null?ex.Code:ex.Code+"_"+ex.Diagnostic};
+            }
+            catch(Exception)
+            {
+                AppendStatus(record,"unknown");
+                return new MailQueryResult{Ok=false,Error="send_outcome_unknown",SendState="unknown"};
+            }
+            AppendStatus(record,"submitted");
+            return new MailQueryResult{Ok=true,Connected=true,SendState="submitted"};
+        }
+        private static string AttemptDigest(string entryId,string body)
+        {
+            using(var sha=SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(entryId+"\0"+body))).Replace("-","").ToLowerInvariant();
+        }
+        private static void AppendStatus(string path,string status)
+        {
+            try{File.AppendAllText(path,DateTime.UtcNow.ToString("o",CultureInfo.InvariantCulture)+" "+status+"\n",Encoding.ASCII);}
+            catch{ /* Attempt marker remains, preventing duplicate sends. */ }
+        }
+        private static bool TryDecode(string form,out Dictionary<string,string> fields)
+        {
+            fields=new Dictionary<string,string>(StringComparer.Ordinal);
+            if(string.IsNullOrEmpty(form)||form.Length>150000)return false;
+            var strictUtf8=new UTF8Encoding(false,true);
+            foreach(var item in form.Split('&'))
+            {
+                int equ=item.IndexOf('=');
+                if(equ<1)return false;
+                string key=item.Substring(0,equ),value=item.Substring(equ+1);
+                if(fields.ContainsKey(key)||key!="entryId"&&key!="body"&&key!="draftId"&&key!="replyMode")return false;
+                try
+                {
+                    using(var buffer=new MemoryStream())
+                    {
+                        for(int i=0;i<value.Length;i++)
+                        {
+                            char c=value[i];
+                            if(c=='%')
+                            {
+                                byte b;
+                                if(i+2>=value.Length||!byte.TryParse(value.Substring(i+1,2),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out b))return false;
+                                buffer.WriteByte(b);i+=2;
+                            }
+                            else if(c>=32&&c<=126)buffer.WriteByte(c=='+'?(byte)32:(byte)c);
+                            else return false;
+                        }
+                        fields[key]=strictUtf8.GetString(buffer.ToArray());
+                    }
+                }
+                catch(Exception){return false;}
+            }
+            return true;
+        }
+    }
+}
