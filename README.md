@@ -2,7 +2,7 @@
 
 Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushPlus 手机通知和可选的本地网络 AI 邮件查询及受控回复。
 
-**当前版本：v1.0.15 · 通用公开版**。基于成熟的 OutlookPush v1.0.14 功能整理，公开版具有独立配置、版本历史及签名更新信任根，不内置任何使用者的 Token、网络地址、配对证书或账号。
+**当前版本：v1.0.16 · 通用公开版**。基于成熟的 OutlookPush v1.0.14 功能整理，公开版具有独立配置、版本历史及签名更新信任根，不内置任何使用者的 Token、网络地址、配对证书或账号。
 
 [下载最新正式版](https://github.com/th2006464/OutlookPush-Public/releases/latest) · [AI 邮件接口接入指南](docs/AI-INTEGRATION.md) · [技术设计](docs/ARCHITECTURE.md) · [版本记录](CHANGELOG.md)
 
@@ -25,7 +25,7 @@ Windows 经典版 Outlook 的轻量级单文件邮件通知工具，支持 PushP
 - Token 由 Windows DPAPI CurrentUser 加密；无编译期内置 Token 或默认共享密钥。
 - 可选 TLS 1.2 双向证书校验，限制绑定 IPv4、读取机地址与客户端证书 SHA-256 指纹。
 - 查询默认收件箱与已发送，分页、搜索、按需返回正文，不修改已读状态。
-- 可选 Outlook 原生 ReplyAll/Reply，先准确预览再逐封确认；安全加粗、原生引用、合法内嵌图，普通附件默认不转发，发送异常不盲目重试。
+- 可选 Outlook 原生 ReplyAll/Reply，先准确预览再逐封确认；安全加粗，默认仅新正文和可核实签名文字（不引用原邮件/图片/附件）；可明确选择原生引用，发送异常不盲目重试。
 - 手动检查公开 GitHub 最新正式版，无需 GitHub Token；高级用户可使用独立的本地签名更新目录。
 
 ## 本地文件

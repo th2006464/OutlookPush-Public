@@ -91,11 +91,11 @@ namespace OutlookPush.Outlook
             return MailApi.OutlookMailQuery.Run(_session, request);
         }
 
-        internal MailApi.ReplyTarget InspectReply(string entryId,string mode)
+        internal MailApi.ReplyTarget InspectReply(string entryId,string mode,string quoteMode)
         {
             if(_disposed||_state!=MonitorState.Connected||_session==null)
                 throw new MailApi.ReplyFailure("outlook_not_connected");
-            return MailApi.OutlookMailReply.Inspect(_session,entryId,mode);
+            return MailApi.OutlookMailReply.Inspect(_session,entryId,mode,quoteMode);
         }
 
         internal void SubmitReply(MailApi.ReplyTarget target,string body)

@@ -12,15 +12,15 @@ namespace OutlookPush.MailApi
     // and original-recipient logic. Preparation saves or sends nothing.
     internal static class OutlookMailReply
     {
-        internal static ReplyTarget Inspect(OL.NameSpace session,string entryId,string mode)
+        internal static ReplyTarget Inspect(OL.NameSpace session,string entryId,string mode,string quoteMode)
         {
-            return Execute(session,entryId,mode,null,null);
+            return Execute(session,entryId,mode,quoteMode,null,null);
         }
         internal static void Submit(OL.NameSpace session,ReplyTarget expected,string body)
         {
-            Execute(session,expected.EntryId,expected.Mode,expected,body);
+            Execute(session,expected.EntryId,expected.Mode,expected.QuoteMode,expected,body);
         }
-        private static ReplyTarget Execute(OL.NameSpace session,string entryId,string mode,ReplyTarget expected,string body)
+        private static ReplyTarget Execute(OL.NameSpace session,string entryId,string mode,string quoteMode,ReplyTarget expected,string body)
         {
             if(session==null)throw new ReplyFailure("outlook_not_connected");
             OL.MAPIFolder inbox=null,parent=null;
@@ -76,6 +76,12 @@ namespace OutlookPush.MailApi
 
                 stage="reply_recipients";
                 ReplyRecipientSet set=ResolveRecipients(reply,mode);
+                if(quoteMode=="signature_only")
+                {
+                    stage="reply_signature_only";
+                    return SignatureOnly(source,reply,mode,set,from,expected,body);
+                }
+                if(quoteMode!="native")throw new ReplyFailure("reply_quote_mode_invalid");
                 stage="reply_body";
                 bool nativeHtml=reply.BodyFormat==OL.OlBodyFormat.olFormatHTML;
                 string originalHtml=nativeHtml?(reply.HTMLBody??""):"";
@@ -164,6 +170,77 @@ namespace OutlookPush.MailApi
                 Release(account);Release(accounts);
                 Release(reply);Release(parent);Release(raw);Release(inbox);
             }
+        }
+
+        // Construct a native threaded reply without the untrusted quoted HTML.
+        // The user's signature is a plain-text prefix only; unclear boundaries
+        // omit it rather than quoting original sender content.
+        private static ReplyTarget SignatureOnly(OL.MailItem source,OL.MailItem reply,string mode,ReplyRecipientSet set,
+            string from,ReplyTarget expected,string body)
+        {
+            string original=reply.Body??"";
+            string sourceText=source.Body??"";
+            string signature=ReplyFormatting.SafeSignaturePrefix(original,sourceText);
+            string signatureText=signature??"";
+            bool? hasSignature=signature==null?(bool?)null:!string.IsNullOrWhiteSpace(signature);
+            OL.Attachments attachments=null;
+            int omittedCount;
+            string omissionDigest;
+            try
+            {
+                attachments=reply.Attachments;
+                omittedCount=attachments.Count;
+                if(omittedCount>NativeAttachmentPolicy.MaximumCount)throw new ReplyFailure("reply_attachment_count_invalid");
+                var snapshots=new List<string>();
+                for(int i=1;i<=omittedCount;i++)
+                {
+                    OL.Attachment a=null;
+                    try{a=attachments[i];snapshots.Add(SnapshotAttachment(a,i).OmissionFingerprint());}
+                    finally{Release(a);}
+                }
+                omissionDigest=NativeAttachmentPolicy.Hash(string.Join(";",snapshots));
+                // Preview only inspects metadata. No mutation is required until submit.
+                var target=new ReplyTarget(source.EntryID.ToUpperInvariant(),set.To,reply.Subject??"",from,
+                    NativeAttachmentPolicy.Hash("signature_only\0"+sourceText+"\0"+signatureText+"\0"+omissionDigest),
+                    cc:set.Cc,mode:mode,nativeHtml:false,hasReplySignature:hasSignature,omittedAttachmentCount:omittedCount,
+                    omissionDigest:omissionDigest,quoteMode:"signature_only",signatureText:signature);
+                if(expected==null)return target;
+                if(!expected.SameAs(target))throw new ReplyFailure("reply_preview_changed");
+                for(int i=omittedCount;i>=1;i--)attachments.Remove(i);
+                if(attachments.Count!=0)throw new ReplyFailure("reply_attachment_removal_unverified");
+                var rendered=ReplyFormatting.Render(body);
+                string expectedText=ReplyFormatting.SignatureOnlyText(rendered.VisibleText,signatureText);
+                if(rendered.HasBold)
+                {
+                    reply.BodyFormat=OL.OlBodyFormat.olFormatHTML;
+                    reply.HTMLBody=ReplyFormatting.ComposePlainQuoteHtml(rendered.Html,signatureText);
+                }
+                else
+                {
+                    reply.BodyFormat=OL.OlBodyFormat.olFormatPlain;
+                    reply.Body=expectedText.Replace("\n","\r\n");
+                }
+                // Outlook can normalize whitespace, but no old quote or extra
+                // attachment may be inserted, even by the native object model.
+                if(ReplyFormatting.CompareVisible(reply.Body??"")!=ReplyFormatting.CompareVisible(expectedText))
+                    throw new ReplyFailure("reply_signature_only_body_changed");
+                var final=ResolveRecipients(reply,mode);
+                if(final.To!=expected.To||final.Cc!=expected.Cc||(reply.Subject??"")!=expected.Subject)
+                    throw new ReplyFailure("reply_recipients_or_subject_changed");
+                if(ApplyNativeAttachmentPolicy(reply,rendered.HasBold?reply.HTMLBody:"",false,false).InlineDigest!="")
+                    throw new ReplyFailure("reply_native_attachments_changed");
+                OL.Account selected=null;
+                try
+                {
+                    selected=reply.SendUsingAccount;
+                    if(selected==null||ReplyRecipientSet.CheckedAddress(selected.SmtpAddress,"reply_account_smtp_unavailable")!=expected.From)
+                        throw new ReplyFailure("reply_account_changed");
+                    reply.Send();
+                }
+                finally{Release(selected);}
+                return target;
+            }
+            finally{Release(attachments);}
         }
 
         private static ReplyRecipientSet ResolveRecipients(OL.MailItem reply,string mode)

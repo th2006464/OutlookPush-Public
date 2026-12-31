@@ -45,8 +45,8 @@ class AttachmentPolicyTests
   {
    int submits=0;
    bool changedOmission=false;
-   var service=new MailReplyService(temp,(id,mode)=>new ReplyTarget(id,"to@example.invalid","subject","from@example.invalid",
-      mode:mode,omittedAttachmentCount:2,omissionDigest:changedOmission?changed.OmissionDigest:plan.OmissionDigest),
+   var service=new MailReplyService(temp,(id,mode,quoteMode)=>new ReplyTarget(id,"to@example.invalid","subject","from@example.invalid",
+      mode:mode,quoteMode:quoteMode,omittedAttachmentCount:2,omissionDigest:changedOmission?changed.OmissionDigest:plan.OmissionDigest),
       (target,body)=>{submits++;});
    service.SetEnabled(true);
    var preview=service.Handle("prepare","entryId=AA&body=candidate&replyMode=all");

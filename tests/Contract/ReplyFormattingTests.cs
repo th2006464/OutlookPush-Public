@@ -31,6 +31,15 @@ class ReplyFormattingTests
   Assert(ReplyFormatting.HasSupportSignature("IT Support\n发件人：x\n发送时间：y\n收件人：z\n主题：test")==true,"localized Outlook quote");
   Assert(ReplyFormatting.HasSupportSignature("IT Support inside unknown content")==null,"unknown quote layout not treated as known signature");
   Assert(ReplyFormatting.HasSupportSignature("  ")==false,"empty reply no signature");
+  const string oldText="Actual user request\r\nPlease process this.\r\n"+headers+"IT Support";
+  string signature=ReplyFormatting.SafeSignaturePrefix("IT Support\r\nCompany signature\r\n"+headers+oldText,oldText);
+  Assert(signature=="IT Support\nCompany signature","extract native signature only, not older sender text or quoted signature");
+  Assert(ReplyFormatting.SafeSignaturePrefix("Actual user request\r\n"+headers+"old",oldText)==null,"ambiguous source content is never carried in signature");
+  Assert(ReplyFormatting.SafeSignaturePrefix("unrecognized original body",oldText)==null,"unrecognized native boundary omitted");
+  var concise=ReplyFormatting.SignatureOnlyText("New text",signature);
+  Assert(concise=="New text\n\nIT Support\nCompany signature"&&!concise.Contains("Actual user request"),"signature-only final content excludes original sender text");
+  Assert(ReplyFormatting.CompareVisible("New text\r\n\r\nIT Support\r\nCompany signature")==ReplyFormatting.CompareVisible(concise),"Outlook whitespace normalization");
+
   Assert(ReplyFormatting.ComposePlainQuoteHtml(ReplyFormatting.Render("new & text").Html,"<quote>\r\nold")=="<html><body><div>new &amp; text</div><br>&lt;quote&gt;<br>old</body></html>","plain quote safely encoded with line breaks");
   byte[] png={137,80,78,71,13,10,26,10,0};
   string img="<html><body><img src='cid:image001.png%40test'></body></html>";

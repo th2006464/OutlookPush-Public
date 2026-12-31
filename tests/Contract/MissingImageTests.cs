@@ -50,7 +50,7 @@ class MissingImageTests
   try
   {
    bool change=false;int sends=0;
-   var service=new MailReplyService(temp,(id,mode)=>new ReplyTarget(id,"to@example.invalid","s","from@example.invalid",mode:mode,
+   var service=new MailReplyService(temp,(id,mode,quoteMode)=>new ReplyTarget(id,"to@example.invalid","s","from@example.invalid",mode:mode,quoteMode:quoteMode,
     omittedUnresolvedImageCount:1,missingImageDigest:change?changed.Digest:normalized.Digest),(target,body)=>sends++);
    service.SetEnabled(true);var preview=service.Handle("prepare","entryId=AA&body=test");
    Assert(preview.Ok&&preview.OmittedUnresolvedImageCount==1&&sends==0,"preview explicit missing resource count");

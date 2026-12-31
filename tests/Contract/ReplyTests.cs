@@ -9,9 +9,9 @@ class ReplyTests
   int sent=0, lookup=0;
   bool changed=false, changedCc=false, fail=false;
   string submittedBody=null;
-  var service=new MailReplyService(dir,(id,mode)=>{lookup++;
+  var service=new MailReplyService(dir,(id,mode,quoteMode)=>{lookup++;
       if(id=="FF")throw new ReplyFailure("reply_recipient_unresolved");
-      return new ReplyTarget(id,changed?"other@example.invalid":"reply@example.invalid","RE: original","sender@example.invalid",cc:mode=="all"?(changedCc?"different@example.invalid":"team@example.invalid"):"",mode:mode,hasReplySignature:false);},
+      return new ReplyTarget(id,changed?"other@example.invalid":"reply@example.invalid","RE: original","sender@example.invalid",cc:mode=="all"?(changedCc?"different@example.invalid":"team@example.invalid"):"",mode:mode,quoteMode:quoteMode,hasReplySignature:false);},
     (target,body)=>{sent++;submittedBody=body;if(fail)throw new IOException("transport");});
   Assert(!service.Handle("prepare","entryId=AA&body=hello").Ok && lookup==0,"disabled prepare");
   service.SetEnabled(true);
@@ -50,7 +50,7 @@ class ReplyTests
   draft=service.Handle("prepare","entryId=AD&body=unknown");
   fail=true;
   Assert(!service.Handle("send","draftId="+draft.DraftId).Ok&&sent==3,"ambiguous outcome");
-  var restarted=new MailReplyService(dir,(id,mode)=>new ReplyTarget(id,"reply@example.invalid","RE: original","sender@example.invalid",mode:mode),(target,body)=>{sent++;});
+  var restarted=new MailReplyService(dir,(id,mode,quoteMode)=>new ReplyTarget(id,"reply@example.invalid","RE: original","sender@example.invalid",mode:mode,quoteMode:quoteMode),(target,body)=>{sent++;});
   restarted.SetEnabled(true);
   draft=restarted.Handle("prepare","entryId=AD&body=unknown");
   Assert(draft.Ok&&!restarted.Handle("send","draftId="+draft.DraftId).Ok&&sent==3,"ambiguous outcome survives restart");
@@ -60,6 +60,13 @@ class ReplyTests
   string dir=Path.Combine(Path.GetTempPath(),"outlook-reply-test-"+Guid.NewGuid().ToString("N"));
   try{RunIn(dir);}
   finally{if(Directory.Exists(dir))Directory.Delete(dir,true);}
+  var service=new MailReplyService(Path.GetTempPath(),(id,mode,quoteMode)=>new ReplyTarget(id,"to@example.invalid","RE: test","from@example.invalid",mode:mode,quoteMode:quoteMode),(target,body)=>{throw new Exception("prepare must not send");});
+  service.SetEnabled(true);
+  var original=service.Handle("prepare","entryId=BA&body=hello");
+  Assert(original.Ok&&original.QuoteMode=="signature_only","signature-only is default");
+  Assert(service.Handle("prepare","entryId=BA&body=hello&quoteMode=native").QuoteMode=="native","explicit native quote");
+  Assert(!service.Handle("prepare","entryId=BA&body=hello&quoteMode=invalid").Ok,"unknown quote mode rejected");
+  Assert(!service.Handle("send","draftId="+original.DraftId+"&quoteMode=native").Ok,"quote mode cannot be changed at submit");
   Console.WriteLine("Reply preview, exact recipient, separate authorization and durable deduplication tests passed");
  }
 }

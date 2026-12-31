@@ -7,7 +7,7 @@
 - 本地配置：DataContract JSON、原子写入、损坏备份；DPAPI CurrentUser 保护 PushPlus Token；EntryID 内存与跨重启去重。仅默认 Inbox 根目录触发通知，不递归。
 - 守护：托盘单实例 Mutex、30 秒守护、自愈、Windows 电源事件和 Outlook 重连。公开版实例、开机启动键、数据目录独立。
 - 邮件 API：TcpListener/SslStream/TLS 1.2，确切来源 IPv4 和客户端证书 SHA-256 指纹校验；由读取客户端验证临时服务器 RSA 证书指纹。有限 HTTP 路由、严格参数和大小限制；Outlook STA 访问。详见 [AI 接入指南](AI-INTEGRATION.md)。
-- 回复：默认关闭。临时预览 ID、30 分钟有效；原生 ReplyAll/Reply，发送前重新验证实际目标、内容及图像。防重记录先落盘再执行 Outlook Send；不确定结果禁止自动重试。
+- 回复：默认关闭。临时预览 ID、30 分钟有效；原生 ReplyAll/Reply，默认只保留自有签名文字和批准的新正文，不复制历史邮件。按需原生引用时才验证内嵌图像；发送前重新核验实际目标、内容及签名。防重记录先落盘再执行 Outlook Send；不确定结果禁止自动重试。
 - 更新：公开 GitHub API 用于主动检查版本，不读取浏览器凭据，不联网自动安装。高级本地升级可将已验证的版本化 EXE 和对应 manifest 置于 D:\OutlookPush-Public-Updates，将 manifest 保存为 current.manifest；用户确认后，独立 helper 等待托盘/守护退出、原子替换、备份与重启。manifest 文件字段要求 OutlookPush-<version>.exe，Release 的 OutlookPush.exe 核验后的副本需要命名一致。公开版独立 RSA 签名验证根和 SHA256，以免接受其他版本签名包；没有 D 盘或签名包时手工更新。签名不是 Windows Authenticode 代码签名。
 - 发布：tools/sign_update.py 仅本地签名，不联网或远程写入。源码只有公开验证密钥；签名私钥留在维护设备之外的安全位置。
 

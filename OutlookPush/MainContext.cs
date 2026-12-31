@@ -659,7 +659,7 @@ namespace OutlookPush
                 RefreshMailMenu();
                 return;
             }
-            if(MessageBox.Show("允许已配对设备通过 Outlook 回复默认收件箱内的原邮件？默认回复全部，须逐封由配对客户端展示实际发件账号、收件人、抄送和草稿并取得你的确认。回复默认不包含原邮件普通附件；无法任意新建邮件、增加收件人或发送新附件。此权限在关闭接口或退出程序时失效。","远程邮件回复授权",
+            if(MessageBox.Show("允许已配对设备通过 Outlook 回复默认收件箱内的原邮件？默认回复全部，须逐封由配对客户端展示实际发件账号、收件人、抄送和草稿并取得你的确认。默认回复正文与可核实的签名文字，不引用原邮件图片或附件；可明确选择原生引用。无法任意新建邮件、增加收件人或发送新附件。此权限在关闭接口或退出程序时失效。","远程邮件回复授权",
                 MessageBoxButtons.YesNo,MessageBoxIcon.Warning)!=DialogResult.Yes)return;
             _mailApi.SetReplyEnabled(true);
             RefreshMailMenu();

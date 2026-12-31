@@ -41,6 +41,7 @@ def main():
     mode.add_argument("--send-reply",metavar="DRAFT_ID")
     p.add_argument("--reply-file",help="UTF-8 new reply text; use - to read stdin")
     p.add_argument("--reply-mode",choices=["all","single"],help="v1.0.9+: native ReplyAll by default, or single original Reply-To")
+    p.add_argument("--quote-mode",choices=["signature_only","native"],help="Default signature only; native retains original quote when expressly needed")
     p.add_argument("--confirm-approved",action="store_true",help="Only after the user approves the exact returned draft and recipients")
     p.add_argument("--days",type=int,default=30)
     p.add_argument("--limit",type=int,default=20)
@@ -59,13 +60,14 @@ def main():
         path="/v1/reply/prepare"; method="POST"
         fields={"entryId":a.prepare_reply,"body":body}
         if a.reply_mode is not None:fields["replyMode"]=a.reply_mode
+        if a.quote_mode is not None:fields["quoteMode"]=a.quote_mode
         request_body=urlencode(fields).encode("ascii")
     elif a.send_reply:
-        if not a.confirm_approved or a.reply_file is not None or a.reply_mode is not None:p.error("Submit only an explicitly approved preview ID with --confirm-approved")
+        if not a.confirm_approved or a.reply_file is not None or a.reply_mode is not None or a.quote_mode is not None:p.error("Submit only an explicitly approved preview ID with --confirm-approved")
         path="/v1/reply/send"; method="POST"
         request_body=urlencode({"draftId":a.send_reply}).encode("ascii")
     else:
-        if a.reply_file is not None or a.confirm_approved or a.reply_mode is not None:p.error("Reply options require a reply mode")
+        if a.reply_file is not None or a.confirm_approved or a.reply_mode is not None or a.quote_mode is not None:p.error("Reply options require a reply mode")
         path="/health" if a.health else "/v1/mail?"+urlencode({"folder":a.folder,"days":a.days,"limit":a.limit,"offset":a.offset,"q":a.query,"body":int(a.body)})
     if method=="POST":headers={"Content-Type":"application/x-www-form-urlencoded"}
     connection=PinnedConnection(a.host,a.port,a.server_pin,a.cert_dir)

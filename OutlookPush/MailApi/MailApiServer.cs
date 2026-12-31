@@ -160,7 +160,7 @@ namespace OutlookPush.MailApi
             if(req.IsHealth&&response.Ok)
             {
                 response.ReplyEnabled=ReplyEnabled;
-                if(_reply!=null){response.ReplyModes=new[]{"all","single"};response.ReplyFormatting="safe_bold";response.ReplyAttachmentPolicy="omit_regular";response.ReplyMissingImagePolicy="omit_unresolved";}
+                if(_reply!=null){response.ReplyModes=new[]{"all","single"};response.ReplyQuoteModes=new[]{"signature_only","native"};response.DefaultQuoteMode="signature_only";response.ReplyFormatting="safe_bold";response.ReplyAttachmentPolicy="omit_regular";response.ReplyMissingImagePolicy="omit_unresolved";}
             }
             if(!_stopped)Reply(ssl,response.Ok?200:503,response);
         }

@@ -137,9 +137,9 @@ namespace OutlookPush.MailApi
 
         // A marker is only trusted in a recognizable new-reply prefix.
         // Unknown layout is reported as null, not absence.
-        public static bool? HasSupportSignature(string quoted)
+        internal static string SignaturePrefix(string quoted)
         {
-            if(string.IsNullOrWhiteSpace(quoted))return false;
+            if(string.IsNullOrWhiteSpace(quoted))return "";
             string[] lines=Normalize(quoted).Split('\n');
             for(int i=0;i<lines.Length;i++)
             {
@@ -161,9 +161,36 @@ namespace OutlookPush.MailApi
                     if(mask!=3&&mask!=5&&mask!=6&&mask!=7)continue;
                 }
                 string prefix=string.Join("\n",lines,0,i);
-                return Regex.IsMatch(prefix,@"\bIT\s+Support\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+                return prefix.Trim();
             }
             return null;
+        }
+        internal static string SafeSignaturePrefix(string nativeReply,string sourceText)
+        {
+            string prefix=SignaturePrefix(nativeReply);
+            if(prefix==null||prefix.Length>12000)return null;
+            // A reply prefix must not contain an original sender line. If the
+            // boundary is ambiguous, omit the signature, never the sender text.
+            var lines=new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            foreach(string line in Normalize(sourceText).Split('\n'))
+            {
+                string value=line.Trim();
+                if(value.Length==0||Regex.IsMatch(value,@"\A[-_*═─]+\z"))continue;
+                lines.Add(value);
+                if(lines.Count>=3)break;
+            }
+            foreach(string line in prefix.Split('\n'))
+                if(!string.IsNullOrWhiteSpace(line)&&lines.Contains(line.Trim()))return null;
+            return prefix;
+        }
+        internal static string SignatureOnlyText(string text,string signature)
+        {return Normalize(text)+(string.IsNullOrWhiteSpace(signature)?"":"\n\n"+Normalize(signature));}
+        internal static string CompareVisible(string text)
+        {return Regex.Replace(Normalize(text).Replace('\u00a0',' '),@"\s+"," ",RegexOptions.CultureInvariant).Trim();}
+        public static bool? HasSupportSignature(string quoted)
+        {
+            string prefix=SignaturePrefix(quoted);
+            return prefix==null?(bool?)null:Regex.IsMatch(prefix,@"\bIT\s+Support\b",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
         }
     }
 }

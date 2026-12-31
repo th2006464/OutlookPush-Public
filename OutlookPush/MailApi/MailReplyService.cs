@@ -11,14 +11,14 @@ namespace OutlookPush.MailApi
 {
     internal sealed class ReplyTarget
     {
-        public readonly string EntryId, To, Cc, Subject, From, QuoteDigest, Mode, OmissionDigest, MissingImageDigest;
+        public readonly string EntryId, To, Cc, Subject, From, QuoteDigest, Mode, OmissionDigest, MissingImageDigest, QuoteMode, SignatureText;
         public readonly int OmittedAttachmentCount,OmittedUnresolvedImageCount;
         public readonly bool NativeHtml;
         public readonly bool? HasReplySignature;
-        public ReplyTarget(string entryId,string to,string subject,string from,string quoteDigest="",string cc="",string mode="all",bool nativeHtml=false,bool? hasReplySignature=null,int omittedAttachmentCount=0,string omissionDigest="",int omittedUnresolvedImageCount=0,string missingImageDigest="")
-        {EntryId=entryId;To=to;Cc=cc;Subject=subject;From=from;QuoteDigest=quoteDigest;Mode=mode;NativeHtml=nativeHtml;HasReplySignature=hasReplySignature;OmittedAttachmentCount=omittedAttachmentCount;OmissionDigest=omissionDigest;OmittedUnresolvedImageCount=omittedUnresolvedImageCount;MissingImageDigest=missingImageDigest;}
+        public ReplyTarget(string entryId,string to,string subject,string from,string quoteDigest="",string cc="",string mode="all",bool nativeHtml=false,bool? hasReplySignature=null,int omittedAttachmentCount=0,string omissionDigest="",int omittedUnresolvedImageCount=0,string missingImageDigest="",string quoteMode="native",string signatureText=null)
+        {EntryId=entryId;To=to;Cc=cc;Subject=subject;From=from;QuoteDigest=quoteDigest;Mode=mode;NativeHtml=nativeHtml;HasReplySignature=hasReplySignature;OmittedAttachmentCount=omittedAttachmentCount;OmissionDigest=omissionDigest;OmittedUnresolvedImageCount=omittedUnresolvedImageCount;MissingImageDigest=missingImageDigest;QuoteMode=quoteMode;SignatureText=signatureText;}
         public bool SameAs(ReplyTarget other)
-        {return other!=null&&EntryId==other.EntryId&&To==other.To&&Cc==other.Cc&&Subject==other.Subject&&From==other.From&&QuoteDigest==other.QuoteDigest&&Mode==other.Mode&&NativeHtml==other.NativeHtml&&HasReplySignature==other.HasReplySignature&&OmittedAttachmentCount==other.OmittedAttachmentCount&&OmissionDigest==other.OmissionDigest&&OmittedUnresolvedImageCount==other.OmittedUnresolvedImageCount&&MissingImageDigest==other.MissingImageDigest;}
+        {return other!=null&&EntryId==other.EntryId&&To==other.To&&Cc==other.Cc&&Subject==other.Subject&&From==other.From&&QuoteDigest==other.QuoteDigest&&Mode==other.Mode&&NativeHtml==other.NativeHtml&&HasReplySignature==other.HasReplySignature&&OmittedAttachmentCount==other.OmittedAttachmentCount&&OmissionDigest==other.OmissionDigest&&OmittedUnresolvedImageCount==other.OmittedUnresolvedImageCount&&MissingImageDigest==other.MissingImageDigest&&QuoteMode==other.QuoteMode&&SignatureText==other.SignatureText;}
     }
     // Invoked exclusively on the Outlook STA. The paired client must first show
     // the user the returned exact draft and get explicit authorization to send.
@@ -33,11 +33,11 @@ namespace OutlookPush.MailApi
         }
         private readonly Dictionary<string,Draft> _pending=new Dictionary<string,Draft>(StringComparer.Ordinal);
         private readonly string _ledger;
-        private readonly Func<string,string,ReplyTarget> _lookup;
+        private readonly Func<string,string,string,ReplyTarget> _lookup;
         private readonly Action<ReplyTarget,string> _send;
         private volatile bool _enabled;
         public bool Enabled {get{return _enabled;}}
-        public MailReplyService(string ledger,Func<string,string,ReplyTarget> lookup,Action<ReplyTarget,string> send)
+        public MailReplyService(string ledger,Func<string,string,string,ReplyTarget> lookup,Action<ReplyTarget,string> send)
         { _ledger=ledger;_lookup=lookup;_send=send; }
         public void SetEnabled(bool enabled)
         {
@@ -54,10 +54,11 @@ namespace OutlookPush.MailApi
                 _pending.Remove(key);
             if(action=="prepare")
             {
-                string id,body,mode;
+                string id,body,mode,quoteMode;
                 if(!values.TryGetValue("replyMode",out mode))mode="all";
-                if((values.Count!=2&&values.Count!=3)||(mode!="all"&&mode!="single")||
-                    (values.Count==3&&!values.ContainsKey("replyMode"))||!values.TryGetValue("entryId",out id)||!values.TryGetValue("body",out body)||
+                if(!values.TryGetValue("quoteMode",out quoteMode))quoteMode="signature_only";
+                if((values.Count!=2+(values.ContainsKey("replyMode")?1:0)+(values.ContainsKey("quoteMode")?1:0))||(mode!="all"&&mode!="single")||
+                    (quoteMode!="signature_only"&&quoteMode!="native")||!values.TryGetValue("entryId",out id)||!values.TryGetValue("body",out body)||
                     id.Length>1024||!Regex.IsMatch(id,@"\A(?:[A-Fa-f0-9]{2})+\z")||
                     string.IsNullOrWhiteSpace(body)||body.Length>12000||
                     body.Any(c=>char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t'))
@@ -65,17 +66,17 @@ namespace OutlookPush.MailApi
                 if(_pending.Count>=20)return MailQueryResult.Fail("too_many_pending_replies");
                 body=ReplyFormatting.Normalize(body);
                 ReplyTarget target;
-                try{target=_lookup(id.ToUpperInvariant(),mode);}
+                try{target=_lookup(id.ToUpperInvariant(),mode,quoteMode);}
                 catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
                 catch(Exception){return MailQueryResult.Fail("source_or_recipient_unavailable");}
-                if(target==null||string.IsNullOrEmpty(target.To)||target.To.Length>32000||target.Cc==null||target.Cc.Length>32000||target.Mode!=mode||target.Subject==null||target.Subject.Length>500||string.IsNullOrEmpty(target.From)||target.From.Length>320)
+                if(target==null||string.IsNullOrEmpty(target.To)||target.To.Length>32000||target.Cc==null||target.Cc.Length>32000||target.Mode!=mode||target.QuoteMode!=quoteMode||target.Subject==null||target.Subject.Length>500||string.IsNullOrEmpty(target.From)||target.From.Length>320)
                     return MailQueryResult.Fail("source_or_recipient_unavailable");
                 string token=Guid.NewGuid().ToString("N");
                 _pending[token]=new Draft{Target=target,Body=body,Expires=DateTime.UtcNow.AddMinutes(30)};
                 var rendered=ReplyFormatting.Render(body);
                 bool html=target.NativeHtml||rendered.HasBold;
                 return new MailQueryResult{Ok=true,Connected=true,DraftId=token,To=target.To,Cc=target.Cc,Subject=target.Subject,From=target.From,DraftBody=body,
-                    ReplyMode=mode,DraftFormat=html?"html":"plain",DraftHtml=html?rendered.Html:null,DraftPlainText=rendered.VisibleText,
+                    ReplyMode=mode,QuoteMode=target.QuoteMode,SignatureText=target.SignatureText,DraftFormat=html?"html":"plain",DraftHtml=html?rendered.Html:null,DraftPlainText=rendered.VisibleText,
                     HasReplySignature=target.HasReplySignature,OmittedAttachmentCount=target.OmittedAttachmentCount,OmittedUnresolvedImageCount=target.OmittedUnresolvedImageCount,SendState="prepared"};
             }
             if(action!="send")return MailQueryResult.Fail("invalid_reply_request");
@@ -86,7 +87,7 @@ namespace OutlookPush.MailApi
                 return MailQueryResult.Fail("preview_missing_or_expired");
             _pending.Remove(draftId);
             ReplyTarget fresh;
-            try{fresh=_lookup(draft.Target.EntryId,draft.Target.Mode);}
+            try{fresh=_lookup(draft.Target.EntryId,draft.Target.Mode,draft.Target.QuoteMode);}
             catch(ReplyFailure ex){return new MailQueryResult{Ok=false,Error=ex.Code,Diagnostic=ex.Diagnostic};}
             catch(Exception){return MailQueryResult.Fail("source_or_recipient_unavailable");}
             if(!Enabled)return MailQueryResult.Fail("reply_disabled");
@@ -149,7 +150,7 @@ namespace OutlookPush.MailApi
                 int equ=item.IndexOf('=');
                 if(equ<1)return false;
                 string key=item.Substring(0,equ),value=item.Substring(equ+1);
-                if(fields.ContainsKey(key)||key!="entryId"&&key!="body"&&key!="draftId"&&key!="replyMode")return false;
+                if(fields.ContainsKey(key)||key!="entryId"&&key!="body"&&key!="draftId"&&key!="replyMode"&&key!="quoteMode")return false;
                 try
                 {
                     using(var buffer=new MemoryStream())

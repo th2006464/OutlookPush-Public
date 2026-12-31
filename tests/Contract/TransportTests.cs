@@ -75,7 +75,7 @@ class TransportTests
     var serverCert=Cert("reply-server",false);
     int submits=0;
     string submittedBody=null;
-    var replyService=new MailReplyService(ledger,(id,mode)=>new ReplyTarget(id,"reply@example.invalid","RE: message","sender@example.invalid",cc:mode=="all"?"team@example.invalid":"",mode:mode),
+    var replyService=new MailReplyService(ledger,(id,mode,quoteMode)=>new ReplyTarget(id,"reply@example.invalid","RE: message","sender@example.invalid",cc:mode=="all"?"team@example.invalid":"",mode:mode,quoteMode:quoteMode),
        (target,body)=>{submits++;submittedBody=body;});
     using(var server=new MailApiServer(IPAddress.Loopback,0,IPAddress.Loopback,MailApiServer.Fingerprint(client),serverCert,null,
        req=>new MailQueryResult{Ok=true,Connected=true,Folder=req.Folder},replyService))

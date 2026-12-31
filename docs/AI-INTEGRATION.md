@@ -67,7 +67,7 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 邮件查询参数：days 1–3650，limit 元数据最多50/正文最多20，offset 0–100000，q 最多200字符，body=1 才返回正文（每封上限12000字符，检查 bodyTruncated）。按 nextOffset 分页，它是文件夹遍历位置，不是独立邮件数量。只包含 Outlook 本机默认文件夹当前可见的内容，不代表整个 Exchange 或归档。查询不修改邮件未读状态。避免大量并发。
 
 ## 5. 远程邮件回复：独立启用，逐封确认
-用户必须额外在 Windows 托盘勾选「远程邮件回复」并同意授权。AI 先查询原邮件的真实 EntryID，然后生成预览。默认 ReplyAll，仅允许对默认收件箱原邮件回复；不可创建任意邮件、改变收件人、密送、添加附件或上传任意 HTML。
+用户必须额外在 Windows 托盘勾选「远程邮件回复」并同意授权。AI 先查询原邮件的真实 EntryID，然后生成预览。默认 ReplyAll + signature_only（只包含批准的新正文和可核实签名文字，不引用源邮件及原图片/附件），仅允许对默认收件箱原邮件回复；不可创建任意邮件、改变收件人、密送、添加附件或上传任意 HTML。
 
 ~~~sh
 # 只预览；文件内容为拟写的新正文。
@@ -77,7 +77,7 @@ python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' 
 python3 tools/dot_reader.py --host 192.168.50.10 --server-pin '<server SHA256>' --send-reply '<已批准的draftId>' --confirm-approved
 ~~~
 
---reply-mode single 为单独回复原 Reply-To。预览含 From/To/CC/Subject、draftBody、draftPlainText、draftFormat、draftHtml（适用时）、省略普通附件和缺失图像的数量。输入一行内配对的 **重点** 支持加粗，其他输入转义，不执行 HTML。草稿 30 分钟内有效、一次性；关闭回复权限撤销草稿。服务器发送前核对原邮件、账号、收件人、引用与图片摘要，任何变化均拒绝。提交 Outlook 不等于对方已收到；结果未知时禁止自动重试，先核查发件箱/已发送。逐封批准由 AI 客户端负责，接口本身不能识别聊天中的真人批准。
+--reply-mode single 为单独回复原 Reply-To。预览含 From/To/CC/Subject、draftBody、draftPlainText、draftFormat、draftHtml（适用时）、省略普通附件和缺失图像的数量。默认预览另返回 quoteMode=signature_only、signatureText（无法安全提取时缺省）、hasReplySignature；需确认实际签名，若明确需要原引用或合法内嵌图，传 --quote-mode native，原有严格审核不变。健康检查返回 replyQuoteModes 和 defaultQuoteMode。输入一行内配对的 **重点** 支持加粗，其他输入转义，不执行 HTML。草稿 30 分钟内有效、一次性；关闭回复权限撤销草稿。服务器发送前核对原邮件、账号、收件人、引用与图片摘要，任何变化均拒绝。提交 Outlook 不等于对方已收到；结果未知时禁止自动重试，先核查发件箱/已发送。逐封批准由 AI 客户端负责，接口本身不能识别聊天中的真人批准。
 
 ## 6. 故障排查
 - Connection refused：本机 IPv4、接口开关、端口、防火墙与 Outlook 运行状态。

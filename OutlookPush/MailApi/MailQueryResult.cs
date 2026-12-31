@@ -18,6 +18,10 @@ namespace OutlookPush.MailApi
         [DataMember(Name="to",EmitDefaultValue=false)] public string To {get;set;}
         [DataMember(Name="cc",EmitDefaultValue=false)] public string Cc {get;set;}
         [DataMember(Name="replyMode",EmitDefaultValue=false)] public string ReplyMode {get;set;}
+        [DataMember(Name="quoteMode",EmitDefaultValue=false)] public string QuoteMode {get;set;}
+        [DataMember(Name="signatureText",EmitDefaultValue=false)] public string SignatureText {get;set;}
+        [DataMember(Name="replyQuoteModes",EmitDefaultValue=false)] public string[] ReplyQuoteModes {get;set;}
+        [DataMember(Name="defaultQuoteMode",EmitDefaultValue=false)] public string DefaultQuoteMode {get;set;}
         [DataMember(Name="draftFormat",EmitDefaultValue=false)] public string DraftFormat {get;set;}
         [DataMember(Name="draftHtml",EmitDefaultValue=false)] public string DraftHtml {get;set;}
         [DataMember(Name="draftPlainText",EmitDefaultValue=false)] public string DraftPlainText {get;set;}
